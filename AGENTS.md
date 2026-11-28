@@ -154,7 +154,8 @@ and scripts explore workspaces and keep a local folder in sync. The server and t
   it would bring the AGPL with it. Code can go the other way, from here into the app.
 - **Copyright and contributions.** The copyright holder is Joel Kassim Moratalla, Fontego's creator: keep `NOTICE`
   and the copyright lines as they are. Don't merge a contribution from anyone else until they have accepted the
-  contributor agreement (`CLA.md`).
+  contributor agreement (`CLA.md`): until there is a CLA bot, by posting on their pull request the sentence
+  `CONTRIBUTING.md` gives.
 - **English** for code, commands, messages and docs.
 
 ## Layout
@@ -177,6 +178,8 @@ and scripts explore workspaces and keep a local folder in sync. The server and t
 | `cli/src/version.ts` | The CLI's version, read from `cli/package.json` |
 | `scripts/build.ts`, `scripts/macho.ts`, `scripts/npm-launcher.cjs`, `scripts/npm-readme.md`, `install.sh` | The release: executables (`macho.ts`: the signature of the macOS ones), npm packages and the install script (see above) |
 | `Dockerfile`, `.github/workflows/image.yml` | The command's container image and the workflow that publishes it (see How to work) |
+| `.github/workflows/ci.yml` | Every pull request and push to `main`: the typecheck and `bun test`, with fontego-app's `main` next to the repo for the server the tests start. No secrets, so forks run it too |
+| `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `.github/ISSUE_TEMPLATE/`, `.github/pull_request_template.md` | What GitHub shows: how to contribute and accept the CLA, how to report a flaw privately and which versions get fixes, the Contributor Covenant 3.0, and the forms for issues and pull requests |
 | `cli/src/client.ts` | HTTP client for `/v1`: a token per request, only to the instance's origin under its `/v1/` and following no redirect, and one more try after renewing on a 401. Event streams (`events` for watch, `personEvents` for `fontego events`): the server says how often it beats in `ready`, and a line silent for two and a half beats is taken as dead, so the caller connects again |
 | `cli/src/commands/live.ts` | `fontego events`: the person's stream (commits, who is in each workspace, changes in their list, and what to read again: their preferences, the accounts people see), one line per event or one JSON object per line, connecting again by itself. `who` and `here` come from the server |
 | `cli/src/config.ts` | The instances of this machine (`$XDG_CONFIG_HOME/fontego/config.json`, no secrets) and the addresses accepted (`instanceUrl`), the credential store (keychain or `credentials.json`), the first version's login moving over, and the renewal lock (its holder's pid and host in it) |

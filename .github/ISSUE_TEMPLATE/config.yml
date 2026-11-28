@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: A security flaw
+    url: https://github.com/fontego-ai/fontego-cli/security/advisories/new
+    about: Report it privately here, never in a public issue (SECURITY.md).
+  - name: The server or the web app
+    url: https://github.com/fontego-ai/fontego-app/issues
+    about: Those live in fontego-app.
+  - name: How to install and use the CLI
+    url: https://docs.fontego.ai/guides/cli/
+    about: The documentation.

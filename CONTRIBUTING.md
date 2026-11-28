@@ -1,11 +1,43 @@
 # Contributing to Fontego
 
-Issues and pull requests are welcome. To set up the project and run the tests, see `AGENTS.md`.
+Issues and pull requests are welcome. Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md). A
+security flaw goes privately, never in an issue: see [SECURITY.md](SECURITY.md).
+
+## Setting it up
+
+The tests run the commands against a real server, started from [fontego-app](https://github.com/fontego-ai/fontego-app)
+next to this repository (or from `FONTEGO_APP_DIR`), which in turn takes `@fontego/core` from here. Clone both side by
+side and use the `main` of both. You need [Bun](https://bun.sh) 1.3.14 and git 2.38 or newer.
+
+```sh
+git clone https://github.com/fontego-ai/fontego-cli.git
+git clone https://github.com/fontego-ai/fontego-app.git
+(cd fontego-cli && bun install)
+(cd fontego-app && bun install)
+cd fontego-cli
+bun run typecheck
+bun test
+bun cli/src/main.ts help
+```
+
+`AGENTS.md` explains how the code is laid out and the rules it keeps. The ones a pull request runs into most:
+
+- **The server declares most commands** (`GET /v1/commands`); this repo holds the ones that work on a local folder.
+- **A change in `core` is a change to the API**, shared with the server: check it in fontego-app too.
+- **Every command takes `--json`, and its errors say what to do** (`hint`).
+- **Never copy code from fontego-app here:** it is under the AGPL, and this repo under the Apache License 2.0.
+- **Code, commands and docs in English.**
+
+Every pull request runs the typecheck and the tests on GitHub (`.github/workflows/ci.yml`).
 
 ## The contributor agreement
 
-Before your first contribution is merged, you accept the Fontego Contributor License Agreement (`CLA.md`). It takes
-one step: the CLA bot asks you in your first pull request. You only do it once.
+Before your first contribution is merged, you accept the Fontego Contributor License Agreement ([CLA.md](CLA.md)).
+Until there is a bot that asks for it, you do it by posting this comment on your first pull request, as you:
+
+> I have read the Fontego Contributor License Agreement (CLA.md) and I accept it.
+
+A pull request isn't merged until its author has posted it. You only do it once.
 
 What it means for you:
 
