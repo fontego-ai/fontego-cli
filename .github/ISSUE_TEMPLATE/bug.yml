@@ -1,0 +1,64 @@
+name: Something doesn't work
+description: The fontego command does something it shouldn't, or fails.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A security flaw goes privately to [Report a vulnerability](https://github.com/fontego-ai/fontego-cli/security/advisories/new), never here.
+        Please leave out anything private: real names, emails, server addresses, tokens, or the contents of your workspaces.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The command you ran, what you expected, and what happened instead. Paste the error and its hint.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      placeholder: |
+        1. fontego clone notes
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versions
+      description: "`fontego version`, and the server's if you know it (`fontego-server version`, or the image's tag)."
+      placeholder: fontego 0.2.0, server 0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How it was installed
+      options:
+        - npm i -g fontego
+        - The install script (fontego.ai/install.sh)
+        - A file from the GitHub release
+        - The container image
+        - From source
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      placeholder: Ubuntu 24.04 x64, macOS 15 arm64, Windows 11...
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: The same command with `--json`, whether an agent ran it, what `fontego status` says.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before sending
+      options:
+        - label: I looked for an issue about this already.
+          required: true

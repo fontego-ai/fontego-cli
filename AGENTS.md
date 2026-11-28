@@ -154,7 +154,8 @@ and scripts explore workspaces and keep a local folder in sync. The server and t
   it would bring the AGPL with it. Code can go the other way, from here into the app.
 - **Copyright and contributions.** The copyright holder is Joel Kassim Moratalla, Fontego's creator: keep `NOTICE`
   and the copyright lines as they are. Don't merge a contribution from anyone else until they have accepted the
-  contributor agreement (`CLA.md`).
+  contributor agreement (`CLA.md`): until there is a CLA bot, by posting on their pull request the sentence
+  `CONTRIBUTING.md` gives.
 - **English** for code, commands, messages and docs.
 
 ## Layout

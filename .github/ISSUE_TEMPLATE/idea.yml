@@ -1,0 +1,29 @@
+name: An idea
+description: Something fontego could do, or do better.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you are trying to do
+      description: The problem first, before a solution. Who runs into it (a person at a terminal, an agent, a script)?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help
+      description: |
+        How it could work. Most commands come from the server (GET /v1/commands): a new one usually belongs in
+        fontego-app, and this repo only holds the ones that work on a local folder (sync, watch, clone...).
+  - type: textarea
+    id: today
+    attributes:
+      label: What you do today instead
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before sending
+      options:
+        - label: I looked for an issue about this already.
+          required: true
