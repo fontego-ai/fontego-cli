@@ -43,3 +43,36 @@ describe("path patterns", () => {
     expect(pathPatternError("**/.claude/settings*.json")).toBeNull();
   });
 });
+
+describe("patterns, as the file systems that sync a path read it (2026-11-28)", () => {
+  test("a name another file system opens as a protected or rejected one matches its pattern", () => {
+    // Windows upcases ı to I; HFS+ skips invisible code points; Windows drops trailing dots and reads a stream after ':'
+    expect(matchPath("**/.github/instructions/**", ".github/ınstructions/a.md")).toBe(true);
+    expect(matchPath("**/.claude/settings*.json", ".claude/settıngs.json")).toBe(true);
+    expect(matchPath("**/.claude/settings*.json", ".cl\u200caude/settings.json")).toBe(true);
+    expect(matchPath("**/AGENTS.md", "docs/AGENTS.md.")).toBe(true);
+    expect(matchPath("**/.mcp.json", ".mcp.json:x")).toBe(true);
+    // What is only like them stays apart
+    expect(matchPath("**/.claude/settings*.json", ".claudex/settings.json")).toBe(false);
+    expect(matchPath("**/AGENTS.md", "docs/AGENTS.mdx")).toBe(false);
+  });
+
+  test("no pattern takes long, whatever a workspace's admin writes (one froze the server 17 s)", () => {
+    const t0 = performance.now();
+    expect(matchPath("*a*a*a*a*a*a*a*a*a*a*ab", "a".repeat(255))).toBe(false);
+    expect(matchPath("**/**/**/**/**/**/**/**/x/**/y", Array(500).fill("d").join("/"))).toBe(false);
+    expect(matchPath("?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*?*b", "a".repeat(255))).toBe(false);
+    expect(performance.now() - t0).toBeLessThan(100);
+  });
+
+  test("* and ? still mean what they did", () => {
+    expect(matchPath("a*b*c", "abc")).toBe(true);
+    expect(matchPath("a*b*c", "axxbyyc")).toBe(true);
+    expect(matchPath("a*b*c", "acb")).toBe(false);
+    expect(matchPath("*.md", ".md")).toBe(true);
+    expect(matchPath("a*a", "a")).toBe(false);
+    expect(matchPath("?*", "")).toBe(false);
+    expect(matchPath("**", "any/depth/at/all")).toBe(true);
+    expect(matchPath("x/**", "x")).toBe(true);
+  });
+});

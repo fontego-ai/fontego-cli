@@ -22,6 +22,14 @@ export const MAX_SEGMENT = 255;
 const RESERVED = [".git", ".fontego"];
 /** Their short names on Windows (GIT~1, FONTEG~1), which open the same folder. */
 const SHORT_NAME = /^(git|fonteg)~\d+$/;
+/**
+ * A Windows short name (8.3): up to eight characters with a tilde and a number, and up to three after a dot. On a
+ * disk with short names (C: has them), `CLAUDE~1` opens `.claude` and `MCP~1.JSO` opens `.mcp.json`, so a path with
+ * one would land, on a Windows machine that syncs it, in a folder the path rules keep for admins or keep out. No one
+ * can tell from the name which long one it stands for, so a workspace holds none.
+ */
+const WINDOWS_SHORT = /^[^.~]{1,7}~[0-9]{1,7}(\.[^.]{1,3})?$/;
+const looksShort = (name: string) => WINDOWS_SHORT.test(name) && name.split(".")[0]!.length <= 8;
 // Control characters: C0 (NUL, tab and newline among them), DEL and C1.
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 /** Code points HFS+ leaves out when it compares names, the list Git's protectHFS uses: `.g‌it` is .git there. */
@@ -75,6 +83,13 @@ export function normalizePath(input: unknown): string {
         RESERVED.includes(segment.toLowerCase())
           ? `Paths inside ${segment} are reserved.`
           : `"${segment}" is reserved: on Windows or macOS it is the same folder as .git or .fontego.`,
+      );
+    }
+    if (looksShort(aliasOf(segment))) {
+      throw new PathError(
+        "invalid_path",
+        `"${segment}" has the shape of a Windows short name, which there can open another folder or file (CLAUDE~1 is .claude).`,
+        "Name it without a tilde and a number at the end, such as notes-1.",
       );
     }
   }
@@ -185,6 +200,9 @@ export const textContent = (bytes: Uint8Array): string | null => (looksLikeText(
 // ignores case, as the file systems of macOS and Windows do: `**/AGENTS.md` is every AGENTS.md, `.claude/**`
 // everything under .claude at the top.
 
+/** The most patterns one list holds (a workspace's protected or rejected paths, or the instance's) */
+export const MAX_PATH_PATTERNS = 200;
+
 /** What is wrong with a pattern, or null. */
 export function pathPatternError(pattern: string): string | null {
   if (!pattern || pattern.length > 200) return "a pattern has 1 to 200 characters";
@@ -196,28 +214,58 @@ export function pathPatternError(pattern: string): string | null {
   return null;
 }
 
-const nameRegex = new Map<string, RegExp>();
+/**
+ * Whether a name fits a pattern's name (`*` any characters, `?` one), both already folded. No regular expression,
+ * which backtracks exponentially on `*a*a*a*a*ab` against a long name of a's (2026-11-28: one write froze the server
+ * for 17 seconds): the pattern's pieces between stars are found in turn, the first at the start, the last at the end,
+ * each other one where it first fits, which is never worse than the length of the pattern times that of the name.
+ */
+function wildcard(pattern: string[], name: string[]): boolean {
+  const fits = (piece: string[], at: number) => piece.every((c, i) => c === "?" || c === name[at + i]);
+  const pieces: string[][] = [[]];
+  for (const c of pattern) c === "*" ? pieces.push([]) : pieces.at(-1)!.push(c);
+  const first = pieces[0]!;
+  if (pieces.length === 1) return first.length === name.length && fits(first, 0);
+  const last = pieces.at(-1)!;
+  if (first.length + last.length > name.length || !fits(first, 0) || !fits(last, name.length - last.length)) return false;
+  let at = first.length;
+  const end = name.length - last.length;
+  for (const piece of pieces.slice(1, -1)) {
+    while (at + piece.length <= end && !fits(piece, at)) at++;
+    if (at + piece.length > end) return false;
+    at += piece.length;
+  }
+  return true;
+}
+
+/**
+ * The forms a name takes on the file systems that sync it, to compare with a pattern: what Windows or HFS+ really
+ * open (aliasOf: `.cl‌aude` is .claude on HFS+, `AGENTS.md.` is AGENTS.md on Windows), in both case mappings, since
+ * Windows upcases `ı` to `I` (`.github/ınstructions` is .github/instructions there).
+ */
+const foldings = (name: string) => [...new Set([name, aliasOf(name)].flatMap((n) => [n.toLowerCase(), n.toUpperCase().toLowerCase()]))].map((n) => [...n]);
 
 function nameMatches(pattern: string, name: string): boolean {
-  let re = nameRegex.get(pattern);
-  if (!re) {
-    const body = [...pattern].map((c) => (c === "*" ? "[^/]*" : c === "?" ? "[^/]" : c.replace(/[.+^${}()|[\]\\]/g, "\\$&"))).join("");
-    re = new RegExp(`^${body}$`, "iu");
-    nameRegex.set(pattern, re);
-  }
-  return re.test(name);
+  const pats = [...new Set([pattern.toLowerCase(), pattern.toUpperCase().toLowerCase()])].map((p) => [...p]);
+  return foldings(name).some((n) => pats.some((p) => wildcard(p, n)));
 }
 
-function namesMatch(pattern: string[], path: string[], p = 0, n = 0): boolean {
-  if (p === pattern.length) return n === path.length;
-  if (pattern[p] === "**") {
-    for (let skip = n; skip <= path.length; skip++) if (namesMatch(pattern, path, p + 1, skip)) return true;
-    return false;
-  }
-  return n < path.length && nameMatches(pattern[p]!, path[n]!) && namesMatch(pattern, path, p + 1, n + 1);
+/** Whether pattern names fit path names, `**` taking any number of them: each pair is worked out once (memo). */
+function namesMatch(pattern: string[], path: string[]): boolean {
+  const memo = new Map<number, boolean>();
+  const go = (p: number, n: number): boolean => {
+    if (p === pattern.length) return n === path.length;
+    const key = p * (path.length + 1) + n;
+    const known = memo.get(key);
+    if (known !== undefined) return known;
+    const r = pattern[p] === "**" ? go(p + 1, n) || (n < path.length && go(p, n + 1)) : n < path.length && nameMatches(pattern[p]!, path[n]!) && go(p + 1, n + 1);
+    memo.set(key, r);
+    return r;
+  };
+  return go(0, 0);
 }
 
-/** Whether a pattern matches a path. */
+/** Whether a pattern matches a path, as any file system that syncs it would read the path. */
 export function matchPath(pattern: string, path: string): boolean {
   return namesMatch(pattern.normalize("NFC").split("/"), path.normalize("NFC").split("/"));
 }
