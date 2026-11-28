@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import type { CommandsManifest } from "@fontego/core";
@@ -115,6 +115,33 @@ describe("fontego CLI", () => {
     const r = await fontego(["whoami", "--json"], { XDG_CONFIG_HOME: other, FONTEGO_URL: s.url, FONTEGO_TOKEN: ana.token });
     expect(JSON.parse(r.out).user.email).toBe("ana@example.org");
     rmSync(other, { recursive: true, force: true });
+  });
+
+  // A container run as a user it doesn't know (`docker run --user` in a CI job) has / for its home, and some homes are
+  // read-only. The commands the server declares then can't keep their list in the cache: they run all the same.
+  test("without a home it can write to, the server's commands still run, quietly, and leave nothing", async () => {
+    const root = process.getuid?.() === 0; // root writes anywhere: nothing here can stop it
+    const readOnly = tempDir("fontego-cli-read-only-");
+    chmodSync(readOnly, 0o500);
+    try {
+      for (const HOME of root ? [] : ["/", readOnly]) {
+        // Bun's own cache of what it compiled, off: with no XDG_CACHE_HOME it would land in the folder the test runs in
+        const bun = { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" };
+        const signedIn = { FONTEGO_URL: s.url, FONTEGO_TOKEN: ana.token };
+        const env = { ...bun, ...signedIn, HOME, XDG_CONFIG_HOME: "", XDG_CACHE_HOME: "" };
+        for (let run = 0; run < 2; run++) {
+          const text = await fontego(["cat", "notes", "README.md"], env);
+          expect(text).toEqual({ out: "My notes\n", err: "", code: 0 });
+          const json = await fontego(["workspaces", "--json"], env);
+          expect(json.err).toBe("");
+          expect(JSON.parse(json.out).workspaces.map((w: { slug: string }) => w.slug)).toEqual(["notes"]);
+        }
+      }
+      expect(readdirSync(readOnly)).toEqual([]);
+    } finally {
+      chmodSync(readOnly, 0o700);
+      rmSync(readOnly, { recursive: true, force: true });
+    }
   });
 
   test("clone, edit, status and sync from the command line", async () => {

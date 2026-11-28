@@ -87,12 +87,19 @@ export async function refreshCommands(client: Client, timeoutMs?: number): Promi
   }
   const cached: CachedCommands = { ...manifest, url: client.baseUrl, fetchedAt: new Date().toISOString(), me };
   // Private to this person: it says who they are on that server, and what it lists is what fontego runs.
+  // Kept only when it can be. Without a home of its own (a container run as a user it doesn't know, whose home is /)
+  // or with a read-only one, the command still runs, and the next one asks the server again.
   const path = commandsCachePath(client.baseUrl);
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  chmodSync(dirname(path), 0o700);
   const tmp = `${path}.${crypto.randomUUID()}.tmp`;
-  writeFileSync(tmp, JSON.stringify(cached, null, 2) + "\n", { mode: 0o600, flag: "wx" });
-  renameSync(tmp, path);
+  try {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    chmodSync(dirname(path), 0o700);
+    writeFileSync(tmp, JSON.stringify(cached, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+    renameSync(tmp, path);
+  } catch {
+    // A half-written copy goes; when nothing could be written, there is nothing to take away.
+    if (existsSync(tmp)) rmSync(tmp, { force: true });
+  }
   return usable(cached);
 }
 
