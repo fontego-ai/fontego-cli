@@ -331,9 +331,14 @@ export const RevokeBody = z.object({ token: z.string().max(500), token_type_hint
 
 /**
  * Opens a browser session: with email and password, or a one-time code from `fontego open`. Never with a token: a
- * token reaches only some workspaces, and a browser session would reach everything its person does.
+ * token reaches only some workspaces, and a browser session would reach everything its person does. A code of someone
+ * else than the person this browser is signed in as is refused (409 other_account, which names both) unless it says
+ * `switchAccount`: a link from another site can't swap whose browser it is without the person choosing it.
  */
-export const SessionBody = z.union([z.object({ email: z.string(), password: z.string().max(MAX_PASSWORD) }), z.object({ code: z.string() })]);
+export const SessionBody = z.union([
+  z.object({ email: z.string(), password: z.string().max(MAX_PASSWORD) }),
+  z.object({ code: z.string().max(200), switchAccount: z.boolean().optional() }),
+]);
 
 // --- Reading ---
 

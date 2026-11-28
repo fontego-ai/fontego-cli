@@ -238,6 +238,15 @@ export interface PersonRef {
   name: string;
 }
 
+/**
+ * The details of a 409 other_account (POST /session with a one-time code): the person this browser is signed in as,
+ * and the one the code would sign it in as. The page asks which; `switchAccount` takes the code's.
+ */
+export interface OtherAccount {
+  signedIn: PersonRef;
+  code: PersonRef;
+}
+
 /** Someone's session, in the lists of server admins */
 export interface AdminSession extends SessionInfo {
   user: PersonRef;
