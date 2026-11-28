@@ -39,7 +39,7 @@ describe("normalizePath", () => {
     for (const p of aliases) expect([p, code(p)]).toEqual([p, "reserved_path"]);
     expect(isReservedName("GIT~1")).toBe(true);
     // What only looks like them stays fine: other short names, a colon or a dot elsewhere, other invisible characters.
-    for (const p of ["gitx~1", "git~", "git~a", "fontego~1", ".gitx.", "a.git", ".git-notes", "git:hub", "a:b.md", "x.", ".g\u00e9t"]) {
+    for (const p of ["git~", "git~a", ".gitx.", "a.git", ".git-notes", "git:hub", "a:b.md", "x.", ".g\u00e9t"]) {
       expect([p, code(p)]).toEqual([p, "ok"]);
     }
   });
@@ -137,5 +137,21 @@ describe("exactText", () => {
     expect(exactText(new Uint8Array([0xc0, 0xaf]))).toBeNull(); // an overlong "/"
     expect(textContent(new Uint8Array([0x61, 0, 0x62]))).toBeNull(); // a NUL: binary
     expect(textContent(enc("plain"))).toBe("plain");
+  });
+});
+
+describe("Windows short names (2026-11-28)", () => {
+  // On a disk with short names, CLAUDE~1 opens .claude and MCP~1.JSO opens .mcp.json: a path with one would land, on
+  // a Windows machine that syncs it, where the path rules keep things for admins or keep them out.
+  test("a name with their shape is refused anywhere in a path, whatever its case or what Windows drops", () => {
+    for (const p of ["CLAUDE~1/settings.json", "MCP~1.JSO", "team/claude~2/hooks.json", "gitx~1", "CL1F2B~1/x.md", "AGENTS~1.MD", "CLAUDE~1./settings.json"]) {
+      expect([p, code(p)]).toEqual([p, "invalid_path"]);
+    }
+  });
+
+  test("names that only have a tilde stay fine", () => {
+    for (const p of ["~$report.docx", "notes~", "a~b.md", "draft~v2.md", "longername~1.md", "fontego~1", "x~12345678", "~1", "a.b~1.md"]) {
+      expect([p, code(p)]).toEqual([p, "ok"]);
+    }
   });
 });
