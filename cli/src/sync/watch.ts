@@ -2,15 +2,14 @@
 // server announces a commit, and every 30 s as a safety net. Without a connection it keeps watching and catches up
 // when the server is back. Only one watcher per folder.
 
-import { watch as fsWatch, type FSWatcher } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { link, lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { ClientError, type Client } from "../client.ts";
 import type { SyncEngine, SyncReport } from "./engine.ts";
-import { IGNORE_FILE, loadIgnoreRules, MACHINE_IGNORE, STATE_DIR } from "./ignore.ts";
-import { own } from "./local.ts";
+import { FolderWatch } from "./folder-watch.ts";
+import { STATE_DIR } from "./ignore.ts";
 
 export interface WatchOptions {
   /** Quiet time after a local edit before syncing */
@@ -19,6 +18,8 @@ export interface WatchOptions {
   onReport?: (report: SyncReport) => void;
   onError?: (error: Error) => void;
   onEvent?: (message: string) => void;
+  /** Watch the folder one subfolder at a time (the default on Linux) or with one recursive watch (folder-watch.ts) */
+  perFolder?: boolean;
 }
 
 /** Whether a process is running here; one of another user still counts (EPERM). */
@@ -188,7 +189,7 @@ export async function acquireLock(root: string, command = "fontego"): Promise<()
 export class Watcher {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private safety: ReturnType<typeof setInterval> | undefined;
-  private fsw: FSWatcher | undefined;
+  private disk: FolderWatch | undefined;
   private abort = new AbortController();
   private stopped = false;
 
@@ -204,7 +205,11 @@ export class Watcher {
     this.timer = setTimeout(() => {
       this.timer = undefined;
       this.engine.sync().then(
-        (r) => this.opts.onReport?.(r),
+        (r) => {
+          this.opts.onReport?.(r);
+          // A round may bring folders down, or files the workspace now has below an ignored folder: watch them.
+          void this.disk?.refresh();
+        },
         (e) => this.opts.onError?.(e as Error),
       );
     }, delay);
@@ -220,22 +225,11 @@ export class Watcher {
       if (!(e instanceof ClientError && (e.status === 0 || e.status === 401 || e.status >= 500))) throw e;
       this.opts.onError?.(e);
     }
-    const root = this.engine.root;
     const debounce = this.opts.debounceMs ?? 1500;
     // Changes to what the rules ignore don't start a round, unless the file is in the workspace already. A changed
     // ignore file brings the rules up to date; the round it starts reads them anew anyway.
-    let rules = await loadIgnoreRules(root);
-    const reload = async () => {
-      rules = await loadIgnoreRules(root);
-    };
-    this.fsw = fsWatch(root, { recursive: true }, (_event, filename) => {
-      if (!filename) return this.schedule(debounce);
-      const path = String(filename).split("\\").join("/");
-      if (path === MACHINE_IGNORE || path === IGNORE_FILE || path.endsWith(`/${IGNORE_FILE}`)) void reload();
-      if (path === STATE_DIR || path.startsWith(`${STATE_DIR}/`)) return;
-      if (rules.match(path, false).ignored && !own(this.engine.state.files, path.normalize("NFC"))) return;
-      this.schedule(debounce);
-    });
+    this.disk = new FolderWatch(this.engine.root, () => this.engine.state.files, () => this.schedule(debounce), { perFolder: this.opts.perFolder });
+    await this.disk.start();
     this.safety = setInterval(() => this.schedule(0), this.opts.safetyMs ?? 30_000);
     void this.listen();
   }
@@ -280,7 +274,7 @@ export class Watcher {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     if (this.safety) clearInterval(this.safety);
-    this.fsw?.close();
+    this.disk?.close();
     this.abort.abort();
   }
 }
