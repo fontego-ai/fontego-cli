@@ -2,6 +2,7 @@
 // the request types clients use come from them, so a client and the server can't disagree on what a request is.
 
 import { z } from "zod";
+import { normalizeInstructions } from "./instructions.ts";
 import { normalizeTags } from "./tags.ts";
 import { MAX_TOKEN_WORKSPACES, TOKEN_MAX_DAYS } from "./tokens.ts";
 import { MAX_SESSION_NAME } from "./sessions.ts";
@@ -56,6 +57,19 @@ export const TagList = z.union([z.array(z.string().max(200)).max(100), z.string(
 });
 
 /**
+ * A workspace's instructions for agents (instructions.ts): a JSON list of paths, or text with the paths split by commas
+ * or new lines (what the CLI sends; empty text is none).
+ */
+export const InstructionList = z.union([z.array(z.string().max(1024)).max(50), z.string().max(10_000)]).transform((value, ctx) => {
+  const r = normalizeInstructions(value);
+  if ("problem" in r) {
+    ctx.addIssue({ code: "custom", message: r.problem });
+    return z.NEVER;
+  }
+  return r.paths;
+});
+
+/**
  * A workspace's icon: one of core's list (icons.ts), which the server checks so that a wrong one says which are
  * there. Null, empty or "none" is no icon.
  */
@@ -90,6 +104,8 @@ export const UpdateWorkspaceBody = z.object({
   icon: IconName.optional(),
   /** The whole list, in its order: also to reorder or empty it */
   tags: TagList.optional(),
+  /** The files agents read before working in it, the whole list in its order (empty for none); each is protected */
+  instructions: InstructionList.optional(),
 });
 export type UpdateWorkspaceRequest = z.input<typeof UpdateWorkspaceBody>;
 
