@@ -29,7 +29,9 @@ and scripts explore workspaces and keep a local folder in sync. The server and t
   login, logout, sessions (rename, forget), use, open, help, version, clone, link, status, sync, watch, conflicts,
   check-ignore, events (the person's live stream, `commands/live.ts`), setup and mcp (below). Everything else is
   declared by the server (`GET /v1/commands`): a description of one API call, never code, run by `declared.ts` and
-  cached per server in `$XDG_CACHE_HOME/fontego/commands/`. Every answer carries the version of the server's commands
+  cached per server in `$XDG_CACHE_HOME/fontego/commands/` when it can be: without a home it can write to (a container
+  run as a user it doesn't know, whose home is `/`), a command still runs, and the next one asks again. Every answer
+  carries the version of the server's commands
   (`fontego-commands` header); a different one refreshes the cache. What comes with a command of the saved list but
   doesn't fit it (a new subcommand under its alias, a new option) refreshes it too, once, before the usage error
   (`main.ts`). With `--json`, a declared command prints exactly what the API answered. `cli/test/cli.test.ts` fails if
