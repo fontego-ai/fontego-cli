@@ -662,6 +662,32 @@ describe("commands the server declares", () => {
     expect(log).toContain("test-agent");
   });
 
+  test("an agent counts the files that name something, then takes them out in one commit, with the rev it read (2026-11-29)", async () => {
+    const agent = { FONTEGO_AGENT: "test-agent" };
+    for (const p of ["work-x/a.md", "work-x/b.md", "stray.md"]) expect((await fontego(["write", "notes", p, "It names AppSumo."], agent)).code).toBe(0);
+    expect((await fontego(["search", "notes", "appsumo", "--files"], agent)).out).toBe("stray.md:1\nwork-x/a.md:1\nwork-x/b.md:1\n\nFound in 3 file(s), on 3 line(s).\n");
+    const found = JSON.parse((await fontego(["search", "notes", "appsumo", "--files", "--json"], agent)).out);
+    expect(found).toMatchObject({ complete: true, total: { files: 3, lines: 3 } });
+    const commits = async () => JSON.parse((await fontego(["log", "notes", "--limit", "500", "--json"])).out).commits.length as number;
+    const before = await commits();
+    // A folder with its slash, as a shell completes it, and a file: one commit
+    const r = await fontego(["rm", "notes", "work-x/", "stray.md", "--rev", found.rev], agent);
+    expect(r.code).toBe(0);
+    expect(r.out.trim().split("\n").sort()).toEqual(["Deleted stray.md", "Deleted work-x/a.md", "Deleted work-x/b.md"]);
+    expect(await commits()).toBe(before + 1);
+    // Something changed since the rev read: a conflict (4), and nothing is deleted
+    await fontego(["write", "notes", "again/a.md", "one"], agent);
+    const rev = JSON.parse((await fontego(["ls", "notes", "again", "--json"])).out).rev;
+    await fontego(["write", "notes", "again/b.md", "two"], agent);
+    await fontego(["write", "notes", "again/c.md", "three"], agent);
+    const late = await fontego(["rm", "notes", "again", "--rev", rev], agent);
+    expect([late.code, late.err]).toEqual([4, expect.stringContaining("again/ (again/b.md is new and again/c.md is new) changed. Nothing was deleted.")]);
+    // Several by one hash can't be: the server says to name the commit
+    const many = await fontego(["rm", "notes", "again/a.md", "again/b.md", "--base", "0".repeat(40)], agent);
+    expect([many.code, many.err]).toEqual([1, expect.stringContaining("--rev")]);
+    expect((await fontego(["help", "rm"])).out).toContain("fontego rm WORKSPACE PATH... [--rev REV] [--base HASH]");
+  });
+
   test("an agent edits pieces of a file without a copy: --old becomes --new, or several from a JSON file or stdin", async () => {
     const agent = { FONTEGO_AGENT: "test-agent" };
     await fontego(["write", "notes", "lists/todo.md"], agent, "# To do\n\n- bread\n- milk\n- eggs\n");
