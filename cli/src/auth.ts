@@ -14,8 +14,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { homedir, hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { ClientError, refuseRedirect, type AuthProvider } from "./client.ts";
-import { normalizeUrl, setInstanceEmail, withLock, type Credential, type CredentialStore, type Instance } from "./config.ts";
+import { ClientError, refuseRedirect, tokenKey, type AuthProvider } from "./client.ts";
+import { keychainUnavailable, normalizeUrl, setInstanceEmail, withLock, type Credential, type CredentialStore, type Instance } from "./config.ts";
 import { USER_AGENT } from "./version.ts";
 
 export const CLIENT_ID = CLI_CLIENT_ID;
@@ -46,18 +46,43 @@ const REFRESH_TIMEOUT_MS = 15_000;
 const same = (a: Credential | null, b: Credential | null) =>
   a?.type === "token" && b?.type === "token" ? a.token === b.token : JSON.stringify(a) === JSON.stringify(b);
 
-/** The credential stored for an instance: a session that renews itself, or a token. */
+/**
+ * The credential stored for an instance: a session that renews itself, or a token. Without one yet (`cred` null), it
+ * is in a keychain that isn't open (connect): it is read at the first request, and until then each one fails with
+ * keychain_unavailable, as a server that can't be reached would, so `fontego watch` waits for it.
+ */
 export class StoredAuth implements AuthProvider {
   constructor(
     readonly instance: Instance,
     private readonly store: CredentialStore,
-    private cred: Credential,
+    private cred: Credential | null,
     private readonly opts: { refreshTimeoutMs?: number } = {},
   ) {}
 
-  /** When the session ends if nothing else happens; null for a token */
+  /** When the session ends if nothing else happens; null for a token, or while it isn't read yet */
   get expiresAt(): string | null {
-    return this.cred.type === "session" ? this.cred.expiresAt : null;
+    return this.cred?.type === "session" ? this.cred.expiresAt : null;
+  }
+
+  /**
+   * Why there is no credential for this instance in the store: a keychain that fontego keeps it in, which isn't open
+   * (it gives nothing back while locked, as if empty), or none, signed out.
+   */
+  private missing(): ClientError {
+    const { url, alias } = this.instance;
+    if (this.store.kept?.(url)) {
+      return keychainUnavailable(`The system keychain didn't give fontego the sign-in for ${alias}: it is locked, or not open yet (as just after the computer starts).`, alias);
+    }
+    return sessionEnded(alias);
+  }
+
+  /** The credential, read from the store if it wasn't yet (a keychain that wasn't open). */
+  private async loaded(): Promise<Credential> {
+    if (this.cred) return this.cred;
+    const c = await this.store.get(this.instance.url);
+    if (!c) throw this.missing();
+    this.cred = c;
+    return c;
   }
 
   /**
@@ -65,13 +90,20 @@ export class StoredAuth implements AuthProvider {
    * has less than `minLeftMs` left (fontego mcp header, whose answer an agent keeps for a while).
    */
   async token(minLeftMs = 0): Promise<string> {
-    if (this.cred.type === "token") return this.cred.token;
-    if (Date.parse(this.cred.accessExpiresAt) - minLeftMs <= Date.now()) await this.renew(minLeftMs);
+    const cred = await this.loaded();
+    if (cred.type === "token") return cred.token;
+    if (Date.parse(cred.accessExpiresAt) - minLeftMs <= Date.now()) await this.renew(minLeftMs);
     return (this.cred as Extract<Credential, { type: "session" }>).accessToken;
   }
 
   recover(): Promise<void> {
     return this.renew();
+  }
+
+  /** Which credential: a session by its id (the same however often it renews), a token by its key (tokenKey) */
+  key(): string | null {
+    if (!this.cred) return null;
+    return this.cred.type === "session" ? `session:${this.cred.sessionId}` : tokenKey(this.cred.token);
   }
 
   /**
@@ -81,7 +113,7 @@ export class StoredAuth implements AuthProvider {
    */
   async rememberTokenEnd(expiresAt: string): Promise<void> {
     const mine = this.cred;
-    if (mine.type !== "token" || mine.expiresAt === expiresAt) return;
+    if (mine?.type !== "token" || mine.expiresAt === expiresAt) return;
     const url = this.instance.url;
     await withLock(lockName(url), async () => {
       const latest = await this.store.get(url);
@@ -99,7 +131,7 @@ export class StoredAuth implements AuthProvider {
     const url = this.instance.url;
     return withLock(lockName(url), async () => {
       const latest = await this.store.get(url);
-      if (!latest) throw sessionEnded(this.instance.alias);
+      if (!latest) throw this.missing();
       if (!same(latest, this.cred)) {
         // Signed in again, or renewed by another fontego: use that.
         this.cred = latest;

@@ -11,6 +11,7 @@ import { askMissing } from "./ask.ts";
 import { leadingWords, parseCommand, readGlobals, resolveName, UsageError } from "./args.ts";
 import { BUILTIN_NAMES, BUILTINS, VERSION, type RunContext } from "./builtins.ts";
 import { ClientError } from "./client.ts";
+import { keychainChild, KEYCHAIN_CHILD } from "./config.ts";
 import { connect, type Connection } from "./connect.ts";
 import { choicesSource, findCommand, nameLength, readCommands, refreshCommands, runCommand, type CachedCommands } from "./declared.ts";
 import { agentPointer, describe } from "./help.ts";
@@ -154,4 +155,6 @@ async function main(): Promise<void> {
   }
 }
 
+// One keychain operation for another fontego, in a process of its own (config.ts): nothing else, and not a command.
+if (process.argv[2] === KEYCHAIN_CHILD) await keychainChild();
 await main();

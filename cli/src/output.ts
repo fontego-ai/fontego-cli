@@ -19,7 +19,10 @@ export const EXIT = {
   conflict: 4,
   /** Not allowed: a role, a token's reach, or the rules of the workspace or the server (exitOf) */
   forbidden: 5,
-  /** The server can't be reached, or is too busy to answer now */
+  /**
+   * The server can't be reached, or is too busy to answer now; or the keychain that holds the sign-in isn't open yet
+   * (keychain_unavailable, a ClientError of status 0 too): try again later
+   */
   unreachable: 6,
   /**
    * A sync that left something new undone: a file refused for the first time, something that couldn't be read, or

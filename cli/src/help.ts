@@ -148,7 +148,7 @@ per-workspace access.
 - Exit codes: 0 ok, 1 error, 2 not logged in or token rejected, 3 not found, 4 conflict (the file changed since you
   read it, the name is taken, the text to edit isn't there exactly once), 5 not allowed (your role, a token's reach,
   or the rules: a protected or rejected path, a secret, a file too big, an archived workspace), 6 the server can't be
-  reached or is too busy now (try again later), 7 a sync that left something new undone (a file refused for the first
+  reached or is too busy now, or this machine's keychain isn't open yet (try again later), 7 a sync that left something new undone (a file refused for the first
   time, something that couldn't be read, changes that still wait: the output says what, with \`"complete": false\`,
   and the next sync tries again). A file refused before, unchanged, is listed in \`setAside\` and doesn't make it 7.
 - Nothing is ever asked of you, nor of anyone with \`--json\`: an argument left out is a usage error, which lists the
@@ -187,6 +187,10 @@ A synced folder is a normal folder with a hidden \`.fontego/\` (don't touch it).
   or rejected path (the hint names its pattern); \`fontego sync\` reports them in \`skipped\` the first time and in
   \`setAside\` after that, and keeps the file here. To keep a file here for good without sending it, list it in
   \`.fontegoignore\` (every copy) or \`.fontego/ignore\` (only this one).
+- What those rules ignore doesn't come down either, unless this copy already has it: a file of the workspace's that
+  they ignore stays on the server, named in \`leftOnServer\` (by \`fontego sync\` the first time, by \`fontego status\`
+  always) with the rule. It isn't missing: read it with \`fontego cat\` if you need it, and don't change the rules
+  to bring it down unless your person asks.
 
 ## Work without a synced copy
 

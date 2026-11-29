@@ -135,6 +135,14 @@ describe("where the client sends a request", () => {
     elsewhere.stop();
   });
 
+  // Sync keeps it with a refusal that depends on who sent the file, in .fontego/state.json
+  test("the key that tells one credential from another never holds its secret", () => {
+    const key = new Client("http://127.0.0.1:1", "fontego_pat_secret-value").credentialKey()!;
+    expect(key).toMatch(/^token:[0-9a-f]{16}$/);
+    expect(key).not.toContain("secret");
+    expect(new Client("http://127.0.0.1:1", "fontego_pat_other").credentialKey()).not.toBe(key);
+  });
+
   test("an instance under a path keeps its requests under that path", async () => {
     const server = recorder();
     const client = new Client(`${server.url}/team`, "fontego_at_secret");

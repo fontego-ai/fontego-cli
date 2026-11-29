@@ -8,12 +8,15 @@
 // A real conflict keeps both: the server's version stays in place and ours is saved next to it as a conflict copy.
 
 import { blobHash, localDateTime, MAX_OPS, roleAtLeast, symlinkProblem, textContent, type ChangeOp, type Conflict, type FileMode, type Role } from "@fontego/core";
+import { lstat } from "node:fs/promises";
 import { hostname } from "node:os";
+import { join } from "node:path";
 import { Client, ClientError } from "../client.ts";
-import { loadIgnoreRules } from "./ignore.ts";
+import { IGNORE_FILE, loadIgnoreRules, type IgnoreMatch, type IgnoreRules } from "./ignore.ts";
 import {
   absent,
   conflictName,
+  ignoredHere,
   insideUnreadable,
   readBytes,
   readEntry,
@@ -28,7 +31,7 @@ import {
   type LocalEntry,
   type Unreadable,
 } from "./local.ts";
-import { saveState, type Skipped, type SyncState } from "./state.ts";
+import { saveState, type IgnoreRule, type Sender, type Skipped, type SyncState } from "./state.ts";
 
 export interface SyncReport {
   head: string | null;
@@ -47,6 +50,14 @@ export interface SyncReport {
    * a round incomplete: nothing new failed. `fontego status` says the same.
    */
   setAside: Array<{ path: string; reason: string; code?: string; hint?: string; retryAt?: string; down?: true }>;
+  /**
+   * Files of the workspace that this copy's ignore rules leave on the server, left there for the first time in this
+   * round: this copy doesn't have them, so they don't come down (nor would they go up). With `mine`, this copy has a
+   * file of its own at that path, which the rules ignore too: it stays as it is, and so does the workspace's. They
+   * don't make a round incomplete, since the rules say so; `fontego status` names them all, and they come down once the
+   * rules no longer ignore them.
+   */
+  leftOnServer: Array<{ path: string; rule: IgnoreRule; mine?: true }>;
   invalid: string[];
   /**
    * Folders and files here that couldn't be read. Nothing under them is sent or deleted, and the server's changes to
@@ -83,10 +94,27 @@ const lasting = (e: unknown) => e instanceof UnsafePathError || LASTING.includes
 /** Of those, the ones that say the name itself can't be here: too long, or not one this file system takes. */
 const BAD_NAME = ["ENAMETOOLONG", "EINVAL", "EILSEQ"];
 
+/** ".fontego/ignore:3 (webapp/)", for the rule that ignores a path; through which folder, when it is one above. */
+export const ruleText = (m: IgnoreRule) =>
+  `${m.source}${m.line ? `:${m.line}` : ""} (${m.pattern})${m.folder ? `, through the folder ${m.folder}/` : ""}`;
+
+/** An ignore match as the state keeps it: the rule, without `ignored`. */
+const ruleOf = ({ ignored: _, ...rule }: IgnoreMatch): IgnoreRule => rule;
+
+/** Whether a path is an ignore file of the workspace, whose rules decide what else comes down. */
+const isRulesFile = (path: string) => path === IGNORE_FILE || path.endsWith(`/${IGNORE_FILE}`);
+
+/**
+ * Refusals whose answer depends on who sends: a protected path takes the sign-in of an admin of the workspace (a
+ * token or a connected app never writes one). Kept with who was refused (`by`), and sent again as soon as that changes.
+ */
+const WHO_DECIDES = new Set(["path_protected"]);
+
 /** What it takes for a file of the server's that can't be here to come down, in words. */
 export function whatItTakes(k: Skipped): string {
   const d = k.down;
   if (!d) return "";
+  if (d.ignored) return "It comes down once the ignore rules here no longer leave it out.";
   if (d.blocker) return `It comes down once ${d.blocker.path} is no longer a ${d.blocker.is} here.`;
   if (d.never) return "It stays on the server, and comes down only once it changes there (renamed, say).";
   return `It is tried again${k.retryAt ? ` after ${localDateTime(k.retryAt)}` : ""}.`;
@@ -155,8 +183,10 @@ const sameRefusal = (before: Skipped, now: Refusal) => (before.code && now.code 
 function settle(report: SyncReport, skipped: Record<string, Skipped>) {
   const fresh = report.skipped.filter((s) => !s.again);
   report.skipped = fresh.map(({ again: _, ...s }) => s);
+  report.leftOnServer.sort((a, b) => a.path.localeCompare(b.path));
+  // What the rules here leave on the server isn't set aside: it is where they say. Status names it.
   report.setAside = Object.entries(skipped)
-    .filter(([path]) => !fresh.some((s) => s.path === path))
+    .filter(([path, k]) => !k.down?.ignored && !fresh.some((s) => s.path === path))
     .map(([path, k]) => ({
       path,
       reason: k.down ? `${k.reason} ${whatItTakes(k)}` : k.reason,
@@ -204,7 +234,7 @@ interface Outgoing {
 }
 
 function emptyReport(): SyncReport {
-  return { head: null, pulled: [], pushed: [], conflicts: [], skipped: [], setAside: [], invalid: [], unreadable: [], unsentLinks: [], pending: 0, readOnly: false };
+  return { head: null, pulled: [], pushed: [], conflicts: [], skipped: [], setAside: [], leftOnServer: [], invalid: [], unreadable: [], unsentLinks: [], pending: 0, readOnly: false };
 }
 
 export class SyncEngine {
@@ -216,6 +246,17 @@ export class SyncEngine {
   /** When a copy that can only read asks for its role again, and how many times it asked in vain */
   private roleCheckAt = 0;
   private roleTries = 0;
+  /** The role here as the server said it in this round (asked at most once a round); undefined: not asked yet */
+  private roundRole: Promise<Role | null | undefined> | undefined;
+  /**
+   * When a refusal kept with who it was refused to (`by`) may ask for the role again, with the same credential, and how
+   * many times in a row it found it the same: a role rarely changes, so it waits longer each time, like roleDelay.
+   * `mayAskSender` is decided at the start of a round, `senderAsked` notes that the round did ask.
+   */
+  private senderCheckAt = 0;
+  private senderTries = 0;
+  private mayAskSender = false;
+  private senderAsked = false;
 
   constructor(
     readonly root: string,
@@ -231,11 +272,11 @@ export class SyncEngine {
    * Sets a file aside after a refusal of this content, with when to try it again. Says whether it is the same refusal
    * as before (this content, for the same reason), which is nothing new.
    */
-  private skip(path: string, hash: string, why: Refusal): boolean {
+  private skip(path: string, hash: string, why: Refusal, by?: Sender): boolean {
     const before = own(this.state.skipped, path);
     const sameContent = !!before && !before.down && before.hash === hash;
     const tries = sameContent ? (before.tries ?? 0) + 1 : 1;
-    const entry: Skipped = { hash, ...why, retryAt: new Date(this.now() + retryDelay(tries)).toISOString(), tries };
+    const entry: Skipped = { hash, ...why, retryAt: new Date(this.now() + retryDelay(tries)).toISOString(), tries, ...(by ? { by } : {}) };
     this.state.skipped[path] = entry;
     return sameContent && sameRefusal(before, why);
   }
@@ -263,6 +304,43 @@ export class SyncEngine {
     return false;
   }
 
+  /** The role here now, asked of the server at most once a round; undefined when it can't be asked (offline). */
+  private roleNow(): Promise<Role | null | undefined> {
+    this.roundRole ??= this.client.workspace(this.state.workspace).then(
+      (w) => w.role,
+      (e) => {
+        if (e instanceof ClientError && (e.status === 0 || e.status >= 500)) return undefined;
+        throw e;
+      },
+    );
+    return this.roundRole;
+  }
+
+  /** Who sends now, for a refusal that depends on it (WHO_DECIDES); null when that can't be told. */
+  private async senderNow(): Promise<Sender | null> {
+    const credential = this.client.credentialKey();
+    const role = await this.roleNow();
+    return credential && role !== undefined ? { credential, role } : null;
+  }
+
+  /**
+   * Whether a file refused to someone (`by`) is sent now by someone else: another credential (signed in as yourself
+   * after a link with a token), told here at no cost; or, with the same one, another role (made an admin), asked of the
+   * server only now and then (senderCheckAt). Then it goes again at once, without waiting for its retryAt.
+   */
+  private async sentByAnother(k: Skipped): Promise<boolean> {
+    if (!k.by) return false;
+    const credential = this.client.credentialKey();
+    if (credential && credential !== k.by.credential) return true;
+    if (!credential || !this.mayAskSender) return false;
+    const role = await this.roleNow(); // once for every refusal waiting in this round
+    if (role === undefined) return false; // offline: the next round
+    this.senderAsked = true;
+    if (role === k.by.role) return false;
+    this.senderTries = 0;
+    return true;
+  }
+
   /** Runs a round; if one is already running, runs one more right after it. */
   sync(): Promise<SyncReport> {
     if (this.running) {
@@ -286,6 +364,9 @@ export class SyncEngine {
 
   private async round(): Promise<SyncReport> {
     const report = emptyReport();
+    this.roundRole = undefined;
+    this.mayAskSender = this.now() >= this.senderCheckAt;
+    this.senderAsked = false;
     await this.pull(report);
     await this.bringDown(report);
     // A refused file (the server names one per answer), a conflict or a stale base sends the round back to scan and
@@ -298,6 +379,7 @@ export class SyncEngine {
       idle = progress() > before ? 0 : idle + 1;
     }
     if (report.pushed.length) await this.pull(report);
+    if (this.senderAsked) this.senderCheckAt = this.now() + roleDelay(++this.senderTries);
     settle(report, this.state.skipped);
     report.head = this.state.head;
     report.readOnly = !!this.state.readOnly;
@@ -335,48 +417,91 @@ export class SyncEngine {
     }
     if (!res.reset && res.head === this.state.head) return;
 
-    const rules = await loadIgnoreRules(this.root);
-    const scanned = await scan(this.root, rules, this.state.files);
-    const local = scanned.files;
-    report.unreadable = scanned.unreadable;
     const remote = new Map<string, { hash: string; mode: string } | null>();
     for (const c of res.changes) remote.set(c.path, c.status === "put" ? { hash: c.hash!, mode: c.mode ?? "100644" } : null);
     if (res.reset) {
-      // The server doesn't know our base: whatever we track and it doesn't list is gone there.
+      // The server doesn't know our base: whatever we track and it doesn't list is gone there, and so is a file of its
+      // own that isn't here.
       for (const path of Object.keys(this.state.files)) if (!remote.has(path)) remote.set(path, null);
+      for (const [path, k] of Object.entries(this.state.skipped)) if (k.down && !remote.has(path)) delete this.state.skipped[path];
     }
 
+    // The ignore files first, from the top down, each decided by the rules above it, and the rest by the rules as they
+    // are then: what a .fontegoignore that comes now ignores stays on the server, also in a clone, whose only rules
+    // are the ones that come with the workspace.
+    const changes = clearingFirst(remote);
+    const depth = (path: string) => path.split("/").length;
+    const rulesFiles = changes.filter(([path]) => isRulesFile(path)).sort(([a], [b]) => depth(a) - depth(b));
+    let rules = await loadIgnoreRules(this.root);
+    let scanned = await scan(this.root, rules, this.state.files);
     let waiting = false;
-    for (const [path, r] of clearingFirst(remote)) {
-      if (insideUnreadable(scanned.unreadable, path)) {
-        // Can't see what is here: leave it, keep its base, and don't step past this change (below).
-        waiting = true;
-        continue;
-      }
-      // Listed again: what was set aside for it is superseded by what happens now.
-      const setAside = own(this.state.skipped, path);
-      if (setAside?.down) delete this.state.skipped[path];
-      try {
-        await this.pullOne(report, path, r, local, rules, res.head);
-      } catch (e) {
-        // One path that can't be written here never stops the rest, nor what goes up. One that can't be as things
-        // are here (a name this system doesn't take, a folder in the way, a link that could lead out) is set aside
-        // with what it takes (notHere); one that failed this once waits, like a folder that can't be read.
-        if (e instanceof ClientError) throw e;
-        if (!lasting(e)) {
-          noteSkipped(report, path, { reason: whyNot(e) });
-          waiting = true;
-          continue;
-        }
-        delete this.state.files[path];
-        if (r) this.notHere(report, path, r, res.head, e, setAside?.down ? setAside : undefined);
-        else noteSkipped(report, path, { reason: whyNot(e) });
-      }
+    let rulesChanged = false;
+    for (const [path, r] of rulesFiles) {
+      const before = report.pulled.length;
+      waiting = (await this.pullEach(report, path, r, scanned, rules, res.head)) || waiting;
+      if (report.pulled.length === before) continue;
+      rules = await loadIgnoreRules(this.root);
+      rulesChanged = true;
+    }
+    // What the folder holds, as the rules now say: a file of its own that a new rule ignores isn't one to send.
+    if (rulesChanged) scanned = await scan(this.root, rules, this.state.files);
+    report.unreadable = scanned.unreadable;
+    for (const [path, r] of changes) {
+      if (!isRulesFile(path)) waiting = (await this.pullEach(report, path, r, scanned, rules, res.head)) || waiting;
     }
     // A change that had to wait keeps the copy at its last full step, so the server sends it again next round. What
     // was applied meanwhile is in state.files, and comes again as "already identical". (The server only checks that a
     // change set's baseCommit exists; each file merges from its own baseHash.)
     if (!waiting) this.state.head = res.head;
+  }
+
+  /** One change of the server's, here. True when it has to wait for the next round: it can't be seen or written now. */
+  private async pullEach(
+    report: SyncReport,
+    path: string,
+    r: { hash: string; mode: string } | null,
+    scanned: Awaited<ReturnType<typeof scan>>,
+    rules: IgnoreRules,
+    head: string,
+  ): Promise<boolean> {
+    // Can't see what is here: leave it, keep its base, and don't step past this change (pull).
+    if (insideUnreadable(scanned.unreadable, path)) return true;
+    // Listed again: what was set aside for it is superseded by what happens now.
+    const setAside = own(this.state.skipped, path);
+    if (setAside?.down) delete this.state.skipped[path];
+    try {
+      await this.pullOne(report, path, r, scanned.files, rules, head, setAside);
+    } catch (e) {
+      // One path that can't be written here never stops the rest, nor what goes up. One that can't be as things
+      // are here (a name this system doesn't take, a folder in the way, a link that could lead out) is set aside
+      // with what it takes (notHere); one that failed this once waits, like a folder that can't be read.
+      if (e instanceof ClientError) throw e;
+      if (!lasting(e)) {
+        noteSkipped(report, path, { reason: whyNot(e) });
+        return true;
+      }
+      delete this.state.files[path];
+      if (r) this.notHere(report, path, r, head, e, setAside?.down ? setAside : undefined);
+      else noteSkipped(report, path, { reason: whyNot(e) });
+    }
+    return false;
+  }
+
+  /**
+   * Leaves on the server a file of the workspace that this copy's rules ignore and that it doesn't have: kept in
+   * state.skipped with its rule, so that status names it and it comes down once the rules don't ignore it
+   * (bringDown). A file of this copy's own at that path, which the rules ignore too, stays as it is: it is named
+   * (`mine`), not written over, nor sent.
+   */
+  private async leaveOnServer(report: SyncReport, path: string, r: { hash: string; mode: string }, rev: string, m: IgnoreMatch, before?: Skipped) {
+    const rule = ruleOf(m);
+    this.state.skipped[path] = { hash: r.hash, reason: `the ignore rules here leave it on the server: ${ruleText(rule)}.`, down: { mode: r.mode, rev, ignored: rule } };
+    if (before?.down?.ignored) return; // left there before, and a newer version stays there too: nothing new
+    const mine = await lstat(join(this.root, path)).then(
+      () => true,
+      (e) => !absent(e),
+    );
+    report.leftOnServer.push({ path, rule, ...(mine ? { mine: true as const } : {}) });
   }
 
   /**
@@ -404,15 +529,38 @@ export class SyncEngine {
    * way lets the file come at the next sync.
    */
   private async bringDown(report: SyncReport) {
-    for (const [path, k] of Object.entries(this.state.skipped)) {
+    let rules: IgnoreRules | undefined;
+    // The ignore files first, from the top down, as pull takes them: what one that comes now ignores stays there.
+    const rank = (path: string) => (isRulesFile(path) ? path.split("/").length : Infinity);
+    const entries = Object.entries(this.state.skipped).sort(([a], [b]) => (rank(a) === rank(b) ? 0 : rank(a) < rank(b) ? -1 : 1));
+    for (const [path, k] of entries) {
       const d = k.down;
       if (!d || d.never || report.skipped.some((s) => s.path === path)) continue;
-      if (d.blocker ? await stillInTheWay(this.root, d.blocker) : k.retryAt && Date.parse(k.retryAt) > this.now()) continue;
+      // Left on the server by the rules here, it comes once they no longer ignore it (changed here, or by a
+      // .fontegoignore that came with the workspace); still ignored, the rule that does it now is the one kept. One
+      // that waited for its way to clear and that the rules came to ignore meanwhile stays on the server instead.
+      rules ??= await loadIgnoreRules(this.root);
+      const m = await ignoredHere(this.root, rules, path);
+      if (m.ignored) {
+        if (d.ignored) d.ignored = ruleOf(m);
+        else await this.leaveOnServer(report, path, { hash: k.hash, mode: d.mode }, d.rev, m, k);
+        continue;
+      }
+      if (!d.ignored && (d.blocker ? await stillInTheWay(this.root, d.blocker) : k.retryAt && Date.parse(k.retryAt) > this.now())) continue;
       delete this.state.skipped[path];
       try {
         await insideRoot(this.root, path);
+        // A file of this copy's own there, the same as the workspace's (one the rules ignored until now): it is that one.
+        const here = d.ignored ? await readEntry(this.root, path) : null;
+        if (here && here.hash === k.hash && here.mode === d.mode) {
+          this.state.files[path] = here;
+          continue;
+        }
         // Nothing there is expected: a file made here meanwhile stays, and goes up as a new one (a conflict, if so).
-        if (await this.writeIfUnchanged(path, undefined, d.rev, k.hash)) report.pulled.push({ path, status: "put" });
+        if (await this.writeIfUnchanged(path, undefined, d.rev, k.hash)) {
+          report.pulled.push({ path, status: "put" });
+          if (isRulesFile(path)) rules = undefined; // read them again, with this one
+        }
       } catch (e) {
         if (e instanceof ClientError) {
           if (e.status === 404) continue; // not there any more
@@ -433,11 +581,18 @@ export class SyncEngine {
     path: string,
     r: { hash: string; mode: string } | null,
     local: Map<string, LocalEntry>,
-    rules: Awaited<ReturnType<typeof loadIgnoreRules>>,
+    rules: IgnoreRules,
     head: string,
+    before?: Skipped,
   ) {
-    await insideRoot(this.root, path);
     const s = own(this.state.files, path);
+    if (r && !s) {
+      // A file this copy doesn't have, which its rules ignore: it stays on the server, as what they ignore here doesn't
+      // go up. What the copy has keeps syncing both ways, whatever the rules say: they never delete.
+      const m = await ignoredHere(this.root, rules, path);
+      if (m.ignored) return this.leaveOnServer(report, path, r, head, m, before);
+    }
+    await insideRoot(this.root, path);
     const l = local.get(path);
     const changedHere = !same(l, s);
     if (!r) {
@@ -487,9 +642,10 @@ export class SyncEngine {
       const l = local.get(path);
       const s = own(this.state.files, path);
       if (same(l, s)) continue;
-      // Refused before with this same content: it waits until its retryAt (the rules may have changed by then).
+      // Refused before with this same content: it waits until its retryAt (the rules may have changed by then), unless
+      // the refusal depended on who sent it and someone else sends it now.
       const skip = own(this.state.skipped, path);
-      if (skip && skip.hash === (l?.hash ?? "deleted") && skip.retryAt && Date.parse(skip.retryAt) > this.now()) continue;
+      if (skip && skip.hash === (l?.hash ?? "deleted") && skip.retryAt && Date.parse(skip.retryAt) > this.now() && !(await this.sentByAnother(skip))) continue;
       if (l || s) todo.push({ path, local: l, base: s });
     }
     report.pending = todo.length;
@@ -618,7 +774,8 @@ export class SyncEngine {
         const path = (e.details as { path?: string } | undefined)?.path;
         if (!path || !ops.some((o) => o.op !== "move" && o.path === path)) throw e;
         const why: Refusal = { reason: e.message, code: e.code, ...(e.hint ? { hint: e.hint } : {}) };
-        const again = this.skip(path, local.get(path)?.hash ?? "deleted", why);
+        const by = WHO_DECIDES.has(e.code) ? await this.senderNow() : null;
+        const again = this.skip(path, local.get(path)?.hash ?? "deleted", why, by ?? undefined);
         report.skipped.push({ path, ...why, ...(again ? { again } : {}) });
         return "retry";
       }
@@ -686,9 +843,21 @@ export async function localStatus(root: string, state: SyncState) {
   for (const path of Object.keys(state.files)) {
     if (!scanned.files.has(path) && !insideUnreadable(scanned.unreadable, path) && !unsent.has(path)) deleted.push(path);
   }
-  // What is still set aside: a refused file deleted or ignored since, which the next sync forgets, isn't named.
+  // What is still set aside: a refused file deleted or ignored since, which the next sync forgets, isn't named. What the
+  // rules here leave on the server goes apart, with the rule that does it now: none, once they don't (it comes down
+  // at the next sync).
   const skipped: SyncState["skipped"] = Object.create(null);
-  for (const [path, k] of Object.entries(state.skipped)) if (stillAside(path, k, scanned, state.files)) skipped[path] = k;
+  const leftOnServer: Array<{ path: string; hash: string; rule: IgnoreRule | null; mine?: true }> = [];
+  for (const [path, k] of Object.entries(state.skipped)) {
+    if (k.down?.ignored) {
+      const m = await ignoredHere(root, rules, path);
+      const mine = await lstat(join(root, path)).then(
+        () => true,
+        (e) => !absent(e),
+      );
+      leftOnServer.push({ path, hash: k.hash, rule: m.ignored ? ruleOf(m) : null, ...(mine ? { mine: true as const } : {}) });
+    } else if (stillAside(path, k, scanned, state.files)) skipped[path] = k;
+  }
   return {
     added: added.sort(),
     modified: modified.sort(),
@@ -699,6 +868,11 @@ export async function localStatus(root: string, state: SyncState) {
     /** Symlinks here that could point outside the folder: never sent */
     unsentLinks: scanned.unsentLinks,
     skipped,
+    /**
+     * Files of the workspace that the rules here leave on the server, with the rule that does it (none: they no longer
+     * do, and it comes down at the next sync). `mine`: a file of this copy's own is at that path, and stays as it is.
+     */
+    leftOnServer: leftOnServer.sort((a, b) => a.path.localeCompare(b.path)),
     /** New files and folders the ignore rules keep here */
     ignored: scanned.ignored,
     /** Files in the workspace that the rules match: they keep syncing */

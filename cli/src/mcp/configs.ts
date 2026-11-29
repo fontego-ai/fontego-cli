@@ -13,6 +13,9 @@ import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { AGENTS, findOnPath, homeOf, type Agent } from "../agents.ts";
+import { BUN_ALONE } from "../self.ts";
+
+export { BUN_ALONE };
 
 type Env = Record<string, string | undefined>;
 type Json = Record<string, unknown>;
@@ -34,11 +37,6 @@ export interface Setup {
 
 export const mcpUrl = (url: string) => `${url.replace(/\/+$/, "")}/mcp`;
 
-/**
- * What Bun is given to run fontego from its source as the executable runs: with nothing of the folder it runs in, no
- * bunfig.toml and no .env files (scripts/build.ts). An agent runs it in folders whose files other people write.
- */
-export const BUN_ALONE = ["--no-env-file", `--config=${process.platform === "win32" ? "NUL" : "/dev/null"}`];
 
 /**
  * How this fontego is run from another program: by its absolute path on the PATH (it stays when fontego is updated),

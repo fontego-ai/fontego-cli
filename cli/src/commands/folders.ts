@@ -4,11 +4,12 @@ import { mkdir } from "node:fs/promises";
 import { dirname, relative, resolve, sep } from "node:path";
 import { UsageError, type UsageArg } from "../args.ts";
 import { ClientError } from "../client.ts";
+import { KEYCHAIN_UNAVAILABLE } from "../config.ts";
 import type { Connection } from "../connect.ts";
-import { localStatus, SyncEngine, whatItTakes, type SyncReport } from "../sync/engine.ts";
-import { loadIgnoreRules, type IgnoreMatch } from "../sync/ignore.ts";
+import { localStatus, ruleText, SyncEngine, whatItTakes, type SyncReport } from "../sync/engine.ts";
+import { loadIgnoreRules } from "../sync/ignore.ts";
 import { isConflictCopy, own, scan } from "../sync/local.ts";
-import { findRoot, loadState, newState, saveState, statePath } from "../sync/state.ts";
+import { findRoot, loadState, newState, saveState, statePath, type IgnoreRule } from "../sync/state.ts";
 import { acquireLock, Watcher } from "../sync/watch.ts";
 import { EXIT, incomplete } from "../output.ts";
 import type { Builtin, RunContext } from "./command.ts";
@@ -20,12 +21,45 @@ export function describeReport(r: SyncReport): string[] {
   return lines.concat(describeSyncIssues(r));
 }
 
+/** Past this many files under one rule, what the rules leave on the server is said in one line for them all. */
+const ONE_BY_ONE = 3;
+
+/**
+ * What the ignore rules here leave on the server, in lines: each file with its rule, or, past ONE_BY_ONE under the
+ * same rule (all of them with `all`), how many and the first. `start` begins each line, as sync and status write them.
+ */
+export function leftOnServerLines(left: Array<{ path: string; rule: IgnoreRule | null; mine?: true }>, start: string, all = false): string[] {
+  const lines: string[] = [];
+  const byRule = new Map<string, typeof left>();
+  for (const l of left) {
+    const key = l.rule ? ruleText(l.rule) : "";
+    byRule.set(key, [...(byRule.get(key) ?? []), l]);
+  }
+  for (const [rule, files] of byRule) {
+    if (!rule) {
+      for (const f of files) lines.push(`${start}${f.path}: the ignore rules here no longer leave it out, so it comes down at the next sync`);
+      continue;
+    }
+    if (all || files.length <= ONE_BY_ONE) {
+      for (const f of files) lines.push(`${start}${f.path}: ignored here by ${rule}${f.mine ? "; the file of yours at that path stays as it is" : ""}`);
+      continue;
+    }
+    const mine = files.filter((f) => f.mine).length;
+    lines.push(
+      `${start}${files.length} files ignored here by ${rule}, such as ${files[0]!.path}${mine ? `; at ${mine} of them a file of yours stays as it is` : ""} (fontego status --ignored lists them)`,
+    );
+  }
+  return lines;
+}
+
 /** How to keep a file in the folder for good without sync sending it, said once under what the server refused. */
 export const KEEP_IT_HERE = "To keep a file here without sending it, list it in .fontegoignore (every copy) or .fontego/ignore (only this one).";
 
 function describeSyncIssues(r: SyncReport): string[] {
   const lines: string[] = [];
   for (const c of r.conflicts) lines.push(`! ${c.message}`);
+  // What the rules here leave in the workspace, the first time: not a failure, but the person should know.
+  lines.push(...leftOnServerLines(r.leftOnServer, "left on the server "));
   // The server's hint goes with its refusal: for a protected or rejected path, the pattern it matches.
   for (const s of r.skipped) lines.push(`skipped ${s.path}: ${s.reason}${s.hint ? ` ${s.hint}` : ""}`);
   if (r.skipped.some((s) => s.code)) lines.push(KEEP_IT_HERE);
@@ -104,8 +138,6 @@ const alreadySynced = (root: string, workspace: string) =>
 
 const DIR = { name: "DIR", optional: true } as const;
 
-/** "build/out.txt matches .fontegoignore:3 (build/)", for the rule that ignores a path. */
-const ruleText = (m: IgnoreMatch) => `${m.source}${m.line ? `:${m.line}` : ""} (${m.pattern})${m.folder ? `, through the folder ${m.folder}/` : ""}`;
 const FOLDERS = "Synced folders";
 
 /** A workspace, picked from the ones you can see there when left out at a terminal */
@@ -133,7 +165,7 @@ export const folderCommands: Builtin[] = [
       const { role, report } = await firstSync(conn, ws, dir, "fontego clone");
       if (incomplete(report)) process.exitCode = EXIT.partial;
       print({ dir, workspace: ws, role, complete: !incomplete(report), ...report }, () =>
-        [`Cloned ${ws} into ${dir} (${report.pulled.length} file(s), you are ${role}).`, `Keep it in sync with: fontego watch ${dir}`].join("\n"),
+        [`Cloned ${ws} into ${dir} (${report.pulled.length} file(s), you are ${role}).`, ...describeSyncIssues(report), `Keep it in sync with: fontego watch ${dir}`].join("\n"),
       );
     },
   },
@@ -162,7 +194,7 @@ export const folderCommands: Builtin[] = [
   },
   {
     name: "status",
-    summary: "What changed here since the last sync, and what the ignore rules keep here (works offline)",
+    summary: "What changed here since the last sync, and what the ignore rules keep here or leave on the server (works offline)",
     group: FOLDERS,
     args: [DIR],
     flags: [{ name: "ignored", type: "boolean", description: "List what the ignore rules keep here (--json always does)" }],
@@ -183,6 +215,8 @@ export const folderCommands: Builtin[] = [
               ? `skipped   ${p}: ${s.reason} ${whatItTakes(s)}`
               : `skipped   ${p}: ${s.reason}${s.hint ? ` ${s.hint}` : ""}${s.retryAt ? ` (sent again after ${localDateTime(s.retryAt)}, or once it changes)` : ""}`,
           ),
+          // In the workspace, not here: what the rules here ignore and this copy didn't have doesn't come down.
+          ...leftOnServerLines(st.leftOnServer, "on server ", !!rc.parsed.flags.ignored),
           ...(rc.parsed.flags.ignored ? st.ignored.map((p) => `ignored   ${p}`) : []),
         ];
         const notes = trackedIgnored.map(
@@ -222,11 +256,15 @@ export const folderCommands: Builtin[] = [
       const rules = await loadIgnoreRules(root);
       await rules.prepare(rel);
       const m = rules.match(rel, isDir);
-      const tracked = !!own(state.files, rel.normalize("NFC"));
-      rc.print({ path: rel, folder: isDir, ...m, tracked }, () => {
-        if (!m.ignored) return `${rel} is not ignored.`;
+      const key = rel.normalize("NFC");
+      const tracked = !!own(state.files, key);
+      // A file of the workspace's that the rules leave there (the last sync knew of it)
+      const onServer = !tracked && !!own(state.skipped, key)?.down?.ignored;
+      rc.print({ path: rel, folder: isDir, ...m, tracked, onServer }, () => {
+        if (!m.ignored) return `${rel} is not ignored.${onServer ? ` The workspace has it, and the next sync brings it down.` : ""}`;
         const why = `${m.source}${m.line ? `:${m.line}` : ""}:${m.pattern}\t${rel}${m.folder ? `  (through the folder ${m.folder}/)` : ""}`;
-        return tracked ? `${why}\n${rel} is in the workspace, though, so it keeps syncing. To take it out: fontego rm.` : why;
+        if (tracked) return `${why}\n${rel} is in the workspace, though, so it keeps syncing. To take it out: fontego rm.`;
+        return onServer ? `${why}\nThe workspace has it, and it stays there: this copy doesn't bring it down.` : why;
       });
       // As git check-ignore: 1 when the path isn't ignored.
       if (!m.ignored) process.exitCode = 1;
@@ -262,16 +300,19 @@ export const folderCommands: Builtin[] = [
         onReport: (r) => {
           if (lastError) log("carrying on");
           lastError = "";
-          if (rc.json && (r.pulled.length || r.pushed.length || r.conflicts.length || r.skipped.length)) {
+          if (rc.json && (r.pulled.length || r.pushed.length || r.conflicts.length || r.skipped.length || r.leftOnServer.length)) {
             console.log(JSON.stringify({ at: new Date().toISOString(), report: r }));
           } else if (!rc.json) for (const l of describeReport(r)) log(l);
         },
         onError: (e) => {
-          // Signed out (the session ended, or the token was refused): wait, and say so once.
+          // Signed out (the session ended, or the token was refused), or the keychain with the sign-in isn't open yet
+          // (just after the computer starts): wait, and say so once.
           const line =
             e instanceof ClientError && e.status === 401
               ? `paused: ${e.message} Sign in again (fontego login ${conn.label}) and it carries on by itself.`
-              : `sync failed: ${e.message}`;
+              : e instanceof ClientError && e.code === KEYCHAIN_UNAVAILABLE
+                ? `waiting for the keychain: ${e.message} It carries on by itself once it opens; if the sign-in was taken out of it, sign in again (fontego login ${conn.label}).`
+                : `sync failed: ${e.message}`;
           if (line !== lastError) log(line);
           lastError = line;
         },

@@ -126,6 +126,27 @@ export interface ScanResult {
   unsentLinks: Array<{ path: string; reason: string }>;
 }
 
+/**
+ * Whether the rules here ignore a path of the workspace's, with each folder's .fontegoignore read on the way down as a
+ * scan reads them: only real folders here, and never below one the rules ignore. A path the server wouldn't write isn't
+ * ignored: what writes it refuses it (insideRoot).
+ */
+export async function ignoredHere(root: string, rules: IgnoreRules, path: string): Promise<IgnoreMatch> {
+  if (!isWorkspacePath(path)) return { ignored: false };
+  const parts = path.split("/");
+  for (let i = 1; i < parts.length; i++) {
+    const dir = parts.slice(0, i).join("/");
+    if (rules.match(dir, true).ignored) break;
+    const real = await lstat(join(root, dir)).then(
+      (st) => st.isDirectory(),
+      () => false,
+    );
+    if (!real) break; // nothing there yet, or not a folder of this copy's: no rules of its own
+    await rules.enter(dir);
+  }
+  return rules.match(path, false);
+}
+
 /** Whether a folder holds a file the workspace doesn't have (junk aside). */
 async function holdsUntracked(root: string, dir: string, tracked: Record<string, LocalEntry>): Promise<boolean> {
   let names: string[];

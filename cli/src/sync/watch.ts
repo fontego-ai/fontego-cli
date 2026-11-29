@@ -7,6 +7,7 @@ import { link, lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from 
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { ClientError, type Client } from "../client.ts";
+import { KEYCHAIN_UNAVAILABLE } from "../config.ts";
 import type { SyncEngine, SyncReport } from "./engine.ts";
 import { FolderWatch } from "./folder-watch.ts";
 import { STATE_DIR } from "./ignore.ts";
@@ -216,9 +217,10 @@ export class Watcher {
   }
 
   async start() {
-    // Without the server (offline, or it is restarting), or signed out (the session ended), keep going: the retries
-    // below catch up once it is back, or once the person signs in again. Anything else (a workspace that is gone)
-    // won't fix itself, so it stops here.
+    // Without the server (offline, or it is restarting), signed out (the session ended), or with the keychain that
+    // holds the sign-in not open yet (status 0 too), keep going: the retries below catch up once it is back, once the
+    // person signs in again, or once the keychain opens. Anything else (a workspace that is gone) won't fix itself, so
+    // it stops here.
     try {
       this.opts.onReport?.(await this.engine.sync());
     } catch (e) {
@@ -254,7 +256,10 @@ export class Watcher {
         );
       } catch (e) {
         if (this.stopped) return;
-        this.opts.onEvent?.(`live events lost (${(e as Error).message}); retrying in ${Math.round(backoff / 1000)} s`);
+        // A keychain not open yet: the round that runs after the wait says so, once.
+        if (!(e instanceof ClientError && e.code === KEYCHAIN_UNAVAILABLE)) {
+          this.opts.onEvent?.(`live events lost (${(e as Error).message}); retrying in ${Math.round(backoff / 1000)} s`);
+        }
       }
       if (this.stopped) return;
       // The wait starts over only after a stream that lasted. Closed for having too many, coming straight back would
