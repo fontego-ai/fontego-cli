@@ -17,6 +17,7 @@ import {
   type WorkspaceInfo,
   type WorkspacesResponse,
 } from "@fontego/core";
+import { createHash } from "node:crypto";
 import { agentName } from "./agents.ts";
 import { USER_AGENT } from "./version.ts";
 
@@ -56,7 +57,12 @@ export interface AuthProvider {
   token(): Promise<string>;
   /** After a 401: gets a new credential to try (renewed, or signed in again elsewhere), or throws why there is none */
   recover?(): Promise<void>;
+  /** Which credential it is, without its secret (Client.credentialKey); null while it isn't known yet */
+  key?(): string | null;
 }
+
+/** A token as a credential's key: a short hash of it, which says which token it is and can't be used as one. */
+export const tokenKey = (token: string) => `token:${createHash("sha256").update(token).digest("hex").slice(0, 16)}`;
 
 /** Whether a 401 says the token in use ended (token_expired); the answer stays readable. */
 async function tokenEnded(res: Response): Promise<boolean> {
@@ -80,7 +86,7 @@ export class Client {
     auth: string | AuthProvider,
     private readonly userAgent = USER_AGENT,
   ) {
-    this.auth = typeof auth === "string" ? { token: async () => auth } : auth;
+    this.auth = typeof auth === "string" ? { token: async () => auth, key: () => tokenKey(auth) } : auth;
     const base = new URL(baseUrl);
     this.origin = base.origin;
     this.apiPath = `${base.pathname.replace(/\/+$/, "")}/v1/`;
@@ -101,6 +107,15 @@ export class Client {
       throw new ClientError(400, "bad_path", `fontego only sends requests to ${this.baseUrl}/v1/, and this one would go to ${path}.`, "A command from this server asks for something else: tell its admin.");
     }
     return u.href;
+  }
+
+  /**
+   * Which credential this client sends, without its secret: a session the same however often it renews, another
+   * sign-in or token another one. Sync keeps it with a refusal that depends on who sends (a protected path). Null while
+   * it isn't known yet: a keychain that isn't open.
+   */
+  credentialKey(): string | null {
+    return this.auth.key?.() ?? null;
   }
 
   /** Version of the server's commands, from the last answer that carried it */

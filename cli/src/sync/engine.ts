@@ -31,7 +31,7 @@ import {
   type LocalEntry,
   type Unreadable,
 } from "./local.ts";
-import { saveState, type IgnoreRule, type Skipped, type SyncState } from "./state.ts";
+import { saveState, type IgnoreRule, type Sender, type Skipped, type SyncState } from "./state.ts";
 
 export interface SyncReport {
   head: string | null;
@@ -103,6 +103,12 @@ const ruleOf = ({ ignored: _, ...rule }: IgnoreMatch): IgnoreRule => rule;
 
 /** Whether a path is an ignore file of the workspace, whose rules decide what else comes down. */
 const isRulesFile = (path: string) => path === IGNORE_FILE || path.endsWith(`/${IGNORE_FILE}`);
+
+/**
+ * Refusals whose answer depends on who sends: a protected path takes the sign-in of an admin of the workspace (a
+ * token or a connected app never writes one). Kept with who was refused (`by`), and sent again as soon as that changes.
+ */
+const WHO_DECIDES = new Set(["path_protected"]);
 
 /** What it takes for a file of the server's that can't be here to come down, in words. */
 export function whatItTakes(k: Skipped): string {
@@ -240,6 +246,18 @@ export class SyncEngine {
   /** When a copy that can only read asks for its role again, and how many times it asked in vain */
   private roleCheckAt = 0;
   private roleTries = 0;
+  /** The role here as the server said it in this round (asked at most once a round); undefined: not asked yet */
+  private roundRole: Promise<Role | null | undefined> | undefined;
+  /**
+   * When a refusal kept with who it was refused to (`by`) may ask for the role again, with the same credential, and how
+   * many times in a row it found it the same: a role rarely changes, so it waits longer each time, like roleDelay.
+   * `mayAskSender` is decided at the start of a round, `senderAsked` notes that the round did ask.
+   */
+  private senderCheckAt = 0;
+  private senderTries = 0;
+  private mayAskSender = false;
+  private senderAsked = false;
+
   constructor(
     readonly root: string,
     private readonly client: Client,
@@ -254,11 +272,11 @@ export class SyncEngine {
    * Sets a file aside after a refusal of this content, with when to try it again. Says whether it is the same refusal
    * as before (this content, for the same reason), which is nothing new.
    */
-  private skip(path: string, hash: string, why: Refusal): boolean {
+  private skip(path: string, hash: string, why: Refusal, by?: Sender): boolean {
     const before = own(this.state.skipped, path);
     const sameContent = !!before && !before.down && before.hash === hash;
     const tries = sameContent ? (before.tries ?? 0) + 1 : 1;
-    const entry: Skipped = { hash, ...why, retryAt: new Date(this.now() + retryDelay(tries)).toISOString(), tries };
+    const entry: Skipped = { hash, ...why, retryAt: new Date(this.now() + retryDelay(tries)).toISOString(), tries, ...(by ? { by } : {}) };
     this.state.skipped[path] = entry;
     return sameContent && sameRefusal(before, why);
   }
@@ -286,6 +304,43 @@ export class SyncEngine {
     return false;
   }
 
+  /** The role here now, asked of the server at most once a round; undefined when it can't be asked (offline). */
+  private roleNow(): Promise<Role | null | undefined> {
+    this.roundRole ??= this.client.workspace(this.state.workspace).then(
+      (w) => w.role,
+      (e) => {
+        if (e instanceof ClientError && (e.status === 0 || e.status >= 500)) return undefined;
+        throw e;
+      },
+    );
+    return this.roundRole;
+  }
+
+  /** Who sends now, for a refusal that depends on it (WHO_DECIDES); null when that can't be told. */
+  private async senderNow(): Promise<Sender | null> {
+    const credential = this.client.credentialKey();
+    const role = await this.roleNow();
+    return credential && role !== undefined ? { credential, role } : null;
+  }
+
+  /**
+   * Whether a file refused to someone (`by`) is sent now by someone else: another credential (signed in as yourself
+   * after a link with a token), told here at no cost; or, with the same one, another role (made an admin), asked of the
+   * server only now and then (senderCheckAt). Then it goes again at once, without waiting for its retryAt.
+   */
+  private async sentByAnother(k: Skipped): Promise<boolean> {
+    if (!k.by) return false;
+    const credential = this.client.credentialKey();
+    if (credential && credential !== k.by.credential) return true;
+    if (!credential || !this.mayAskSender) return false;
+    const role = await this.roleNow(); // once for every refusal waiting in this round
+    if (role === undefined) return false; // offline: the next round
+    this.senderAsked = true;
+    if (role === k.by.role) return false;
+    this.senderTries = 0;
+    return true;
+  }
+
   /** Runs a round; if one is already running, runs one more right after it. */
   sync(): Promise<SyncReport> {
     if (this.running) {
@@ -309,6 +364,9 @@ export class SyncEngine {
 
   private async round(): Promise<SyncReport> {
     const report = emptyReport();
+    this.roundRole = undefined;
+    this.mayAskSender = this.now() >= this.senderCheckAt;
+    this.senderAsked = false;
     await this.pull(report);
     await this.bringDown(report);
     // A refused file (the server names one per answer), a conflict or a stale base sends the round back to scan and
@@ -321,6 +379,7 @@ export class SyncEngine {
       idle = progress() > before ? 0 : idle + 1;
     }
     if (report.pushed.length) await this.pull(report);
+    if (this.senderAsked) this.senderCheckAt = this.now() + roleDelay(++this.senderTries);
     settle(report, this.state.skipped);
     report.head = this.state.head;
     report.readOnly = !!this.state.readOnly;
@@ -583,9 +642,10 @@ export class SyncEngine {
       const l = local.get(path);
       const s = own(this.state.files, path);
       if (same(l, s)) continue;
-      // Refused before with this same content: it waits until its retryAt (the rules may have changed by then).
+      // Refused before with this same content: it waits until its retryAt (the rules may have changed by then), unless
+      // the refusal depended on who sent it and someone else sends it now.
       const skip = own(this.state.skipped, path);
-      if (skip && skip.hash === (l?.hash ?? "deleted") && skip.retryAt && Date.parse(skip.retryAt) > this.now()) continue;
+      if (skip && skip.hash === (l?.hash ?? "deleted") && skip.retryAt && Date.parse(skip.retryAt) > this.now() && !(await this.sentByAnother(skip))) continue;
       if (l || s) todo.push({ path, local: l, base: s });
     }
     report.pending = todo.length;
@@ -714,7 +774,8 @@ export class SyncEngine {
         const path = (e.details as { path?: string } | undefined)?.path;
         if (!path || !ops.some((o) => o.op !== "move" && o.path === path)) throw e;
         const why: Refusal = { reason: e.message, code: e.code, ...(e.hint ? { hint: e.hint } : {}) };
-        const again = this.skip(path, local.get(path)?.hash ?? "deleted", why);
+        const by = WHO_DECIDES.has(e.code) ? await this.senderNow() : null;
+        const again = this.skip(path, local.get(path)?.hash ?? "deleted", why, by ?? undefined);
         report.skipped.push({ path, ...why, ...(again ? { again } : {}) });
         return "retry";
       }

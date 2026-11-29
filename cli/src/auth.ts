@@ -14,7 +14,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { homedir, hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { ClientError, refuseRedirect, type AuthProvider } from "./client.ts";
+import { ClientError, refuseRedirect, tokenKey, type AuthProvider } from "./client.ts";
 import { normalizeUrl, setInstanceEmail, withLock, type Credential, type CredentialStore, type Instance } from "./config.ts";
 import { USER_AGENT } from "./version.ts";
 
@@ -72,6 +72,11 @@ export class StoredAuth implements AuthProvider {
 
   recover(): Promise<void> {
     return this.renew();
+  }
+
+  /** Which credential: a session by its id (the same however often it renews), a token by its key (tokenKey) */
+  key(): string | null {
+    return this.cred.type === "session" ? `session:${this.cred.sessionId}` : tokenKey(this.cred.token);
   }
 
   /**

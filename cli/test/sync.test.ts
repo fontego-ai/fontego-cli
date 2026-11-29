@@ -451,6 +451,70 @@ describe("a copy that couldn't send tries again once it may", () => {
     expect(Object.keys(A.state.skipped)).toEqual([]);
   });
 
+  test("a protected file refused to a token goes again at once with the admin's own sign-in", async () => {
+    await space("who", [["ana", "admin"]]);
+    await s.call(s.adminToken, "PUT", "/v1/workspaces/who/paths/protected/plans/**");
+    const clock = Date.now(); // no time passes: only who sends changes
+    const A0 = await copy(s.token("ana@example.org", { workspaces: ["who"] }), "Ana", "who");
+    write(A0, "plans/q1.md", "the plan\n");
+    const linked = await A0.sync(); // a link with a token: a token never writes a protected path
+    expect(linked.skipped.map((x) => x.code)).toEqual(["path_protected"]);
+    const by = A0.state.skipped["plans/q1.md"]!.by!;
+    expect(by.credential).toMatch(/^token:[0-9a-f]{16}$/);
+    // The same token again, too soon: it waits.
+    const A1 = new SyncEngine(A0.root, new Client(s.url, s.token("ana@example.org", { workspaces: ["who"] })), A0.state, { now: () => clock });
+    const other = await A1.sync(); // another token is another credential: sent again, refused again as before
+    expect([other.skipped, other.setAside.map((x) => x.path)]).toEqual([[], ["plans/q1.md"]]);
+    expect(A1.state.skipped["plans/q1.md"]!.tries).toBe(2);
+    // Ana's own session: it goes up now, without waiting for the retry.
+    const A = new SyncEngine(A0.root, new Client(s.url, ana.token), A0.state, { now: () => clock });
+    expect((await A.sync()).pushed.map((p) => p.path)).toEqual(["plans/q1.md"]);
+    expect(await fileOn("who", "plans/q1.md")).toBe("the plan\n");
+  });
+
+  test("refused to an editor, it goes again once they are made an admin; until then the role is asked only now and then", async () => {
+    await space("made-admin", [["bea", "editor"]]);
+    await s.call(s.adminToken, "PUT", "/v1/workspaces/made-admin/paths/protected/plans/**");
+    let clock = Date.now();
+    const client = new Client(s.url, bea.token);
+    let asked = 0;
+    const workspace = client.workspace.bind(client);
+    client.workspace = (ws: string) => (asked++, workspace(ws));
+    const B0 = await copy(bea.token, "Bea", "made-admin");
+    const B = new SyncEngine(B0.root, client, B0.state, { now: () => clock });
+    write(B, "plans/q1.md", "the plan\n");
+    expect((await B.sync()).skipped.map((x) => x.code)).toEqual(["path_protected"]);
+    expect(B.state.skipped["plans/q1.md"]!.by!.role).toBe("editor");
+    // Asked with the refusal; then not for a minute, then two, and so on.
+    asked = 0;
+    for (let n = 0; n < 3; n++) {
+      clock += 1000;
+      await B.sync();
+    }
+    expect(asked).toBe(0);
+    clock += 60_000;
+    await B.sync();
+    expect(asked).toBe(1);
+    await s.call(s.adminToken, "PUT", "/v1/workspaces/made-admin/members/bea@example.org", { role: "admin" });
+    clock += 2 * 60_000 + 1000; // past the next ask, before the 5 minutes of the retry
+    expect((await B.sync()).pushed.map((p) => p.path)).toEqual(["plans/q1.md"]);
+    expect(await fileOn("made-admin", "plans/q1.md")).toBe("the plan\n");
+  });
+
+  test("who a refusal was to is kept across runs, and one that doesn't hold is forgotten", async () => {
+    await space("kept-who", [["ana", "editor"]]);
+    await s.call(s.adminToken, "PUT", "/v1/workspaces/kept-who/paths/protected/x.md");
+    const A = await copy(ana.token, "Ana", "kept-who");
+    write(A, "x.md", "x\n");
+    await A.sync();
+    expect((await loadState(A.root)).skipped["x.md"]!.by).toEqual(A.state.skipped["x.md"]!.by!);
+    const raw = JSON.parse(readFileSync(join(A.root, ".fontego/state.json"), "utf8"));
+    raw.skipped["x.md"].by = { credential: 7 };
+    writeFileSync(join(A.root, ".fontego/state.json"), JSON.stringify(raw));
+    const read = await loadState(A.root);
+    expect([read.skipped["x.md"]!.by, read.skipped["x.md"]!.code]).toEqual([undefined, "path_protected"]);
+  });
+
   test("a refusal that keeps coming waits longer each time", async () => {
     await space("refuse", [["ana", "editor"]]);
     await s.call(s.adminToken, "PUT", "/v1/workspaces/refuse/paths/protected/locked.md");

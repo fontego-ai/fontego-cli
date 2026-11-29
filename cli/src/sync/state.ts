@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import type { Role } from "@fontego/core";
 import type { IgnoreMatch } from "./ignore.ts";
 import { isWorkspacePath, STATE_DIR, type Blocker, type LocalEntry } from "./local.ts";
 
@@ -39,6 +40,12 @@ export interface Skipped {
   /** Refusals of this same content so far */
   tries?: number;
   /**
+   * Who sent it when the server refused it, for a refusal that depends on who sends (a protected path): the credential
+   * and the role then. Sent again at once when either is another one (signed in as yourself after a link with a token,
+   * made an admin), without waiting for `retryAt`.
+   */
+  by?: Sender;
+  /**
    * Set when it is a file of the server's that isn't here (without it, a local file the server refused): its mode and
    * the commit to bring it from, `hash` being its hash there. With `ignored`, this copy's ignore rules leave it on the
    * server, by that rule: it comes down once they don't. With `blocker`, what is in its way here, looked at every
@@ -51,6 +58,12 @@ export interface Skipped {
 
 /** The rule that ignores a path here: as `IgnoreMatch` says it, without `ignored`. */
 export type IgnoreRule = Omit<IgnoreMatch, "ignored">;
+
+/** Who sends a change: its credential (`Client.credentialKey`, no secret) and the role in the workspace then. */
+export interface Sender {
+  credential: string;
+  role: Role | null;
+}
 
 export const statePath = (root: string) => join(root, STATE_DIR, "state.json");
 
@@ -125,8 +138,12 @@ export async function loadState(root: string): Promise<SyncState> {
   if (problem) throw new StateError(`${path} is damaged: ${problem}.`, relink((raw as { workspace?: string } | null)?.workspace));
   const state = raw as SyncState;
   const skipped = pathRecord(state.skipped);
-  // A file to bring down whose details don't hold is forgotten: the next change to it on the server brings it again.
-  for (const [p, k] of Object.entries(skipped)) if (k.down !== undefined && !validDown(k.down)) delete skipped[p];
+  for (const [p, k] of Object.entries(skipped)) {
+    // A file to bring down whose details don't hold is forgotten: the next change to it on the server brings it again.
+    if (k.down !== undefined && !validDown(k.down)) delete skipped[p];
+    // Who it was refused to, if that doesn't hold: unknown, so it waits as a refusal did before it was kept.
+    else if (k.by !== undefined && !validSender(k.by)) delete k.by;
+  }
   return { ...state, files: pathRecord(state.files), skipped };
 }
 
@@ -138,6 +155,11 @@ function validDown(d: unknown): boolean {
   const b = o.blocker;
   return b === undefined || (!!b && isWorkspacePath(b.path) && ["folder", "file", "symlink"].includes(b.is));
 }
+
+const validSender = (b: unknown) => {
+  const o = b as Sender | null;
+  return !!o && typeof o === "object" && typeof o.credential === "string" && (o.role === null || typeof o.role === "string");
+};
 
 export async function saveState(root: string, state: SyncState) {
   const path = statePath(root);
