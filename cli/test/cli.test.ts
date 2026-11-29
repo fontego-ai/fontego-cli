@@ -281,7 +281,7 @@ describe("commands the server declares", () => {
     expect(list).toContain("notes");
     const info = (await fontego(["info", "notes"])).out; // an alias of workspace info
     expect(info).toContain("Notes (notes)");
-    expect(info).toContain("your role: editor");
+    expect(info).toContain("role: editor");
     expect((await fontego(["whoami"])).out).toContain(`ana@example.org on ${s.url}`);
     expect((await fontego(["ls", "notes", "-r"])).out).toContain("travel/japan.md");
   });

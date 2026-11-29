@@ -381,15 +381,18 @@ export interface ChangeEntry {
 }
 
 /**
- * A path a workspace protects (only its admins change it) or rejects (nobody writes it: such files would run code on
- * the machines of everyone who syncs). Patterns are those of matchPath in paths.ts.
+ * A path a workspace protects (only its admins change it), rejects (nobody writes it: by default, files that would run
+ * code on the machines of everyone who syncs) or joins (union: where two people add lines at the same place at once,
+ * both additions stay, the workspace's first, if neither took out or changed a line). Patterns are those of matchPath
+ * in paths.ts.
  */
 export interface PathRule {
-  kind: "protected" | "rejected";
+  kind: "protected" | "rejected" | "union";
   pattern: string;
   /**
-   * The workspace's own list, or the instance's default while the workspace has none of that kind; "instructions": a
-   * file the workspace names as its instructions for agents, which is protected for that alone
+   * The workspace's own list, or the instance's default while the workspace has none of that kind (the union list is
+   * always the workspace's); "instructions": a file the workspace names as its instructions for agents, which is
+   * protected for that alone
    */
   from: "workspace" | "instance" | "instructions";
 }
@@ -487,7 +490,13 @@ export interface WorkspaceInfo {
   category: string;
   createdAt: string;
   head: string | null;
+  /** What the credential asking may do in it: a token or a connected app never manages a workspace (editor at most), and one that only reads, reads */
   role: Role | null;
+  /**
+   * Its person's own role, only when the credential asking (a token, a connected app) may do less than them: what to
+   * tell that person they are, where `role` is what this credential can do for them
+   */
+  personRole?: Role;
   /** Date of the last change, if any */
   updatedAt: string | null;
   /** Who made the last change: their account's name of today, else the commit's author */
