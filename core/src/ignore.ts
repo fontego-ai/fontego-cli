@@ -11,9 +11,10 @@
 // one: any editor can write a .fontegoignore, and a `!secret.env` there must not send up what this machine keeps to
 // itself. As in Git, nothing below an ignored folder can be taken back.
 //
-// An ignore rule only keeps new files from going up. It never deletes anything or stops a file that is already in
-// the workspace (tracked) from syncing: otherwise a `*` written by one person would make everyone's sync delete
-// every file. To take such a file out of the workspace: fontego rm.
+// An ignore rule only leaves files out: it keeps new files of a copy from going up, and the files of the workspace
+// that a copy doesn't have from coming down to it (the CLI's sync keeps those on the server, and names them). It never
+// deletes anything or stops a file a copy already has (tracked) from syncing both ways: otherwise a `*` written by one
+// person would make everyone's sync delete every file. To take such a file out of the workspace: fontego rm.
 //
 // This is a convenience of each copy. The paths the server protects or rejects (paths.ts) are the workspace's
 // policy, enforced on the server whatever these files say.

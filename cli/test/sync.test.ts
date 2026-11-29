@@ -765,18 +765,187 @@ describe("ignore rules never delete", () => {
     expect(read(A, "notes.md")).toBe("notes\n");
   });
 
-  test("a file the rules ignore that comes from the server is kept, here and there", async () => {
+  test("a file the rules ignore that comes from the server stays there, for a copy that doesn't have it, and nothing deletes it", async () => {
     write(A, ".fontegoignore", "cache/\n");
     await A.sync();
     await s.call(s.adminToken, "PUT", "/v1/workspaces/ign/files/cache/x.tmp", { content: "from the server\n" });
     const C = await copy(bea.token, "Bea", "ign");
-    expect(read(C, "cache/x.tmp")).toBe("from the server\n");
+    expect(existsSync(join(C.root, "cache/x.tmp"))).toBe(false);
     await C.sync();
     await C.sync();
     expect(await onServer("cache/x.tmp")).toBe(true);
-    expect(read(C, "cache/x.tmp")).toBe("from the server\n");
+    expect(C.state.skipped["cache/x.tmp"]?.down?.ignored).toEqual({ source: ".fontegoignore", line: 1, pattern: "cache/", folder: "cache" });
   });
 });
+
+describe("what a copy ignores doesn't come down to it either", () => {
+  // Each copy leaves out, both ways, what its rules ignore, except what it already has: a rule still deletes nothing.
+  let A: SyncEngine;
+  let B: SyncEngine;
+  const hashOf = (text: string) => blobHash(new TextEncoder().encode(text));
+  /** Writes a file on the server, as someone else would: a new one, or over what is there */
+  const put = async (ws: string, path: string, content: string) => {
+    const meta = await s.call(ana.token, "GET", `/v1/workspaces/${ws}/files/${path}?meta=1`);
+    const res = await s.call(ana.token, "PUT", `/v1/workspaces/${ws}/files/${path}`, { content, ...(meta.status === 200 ? { baseHash: meta.data.hash } : {}) });
+    expect(res.status).toBeLessThan(300);
+  };
+  const fileOn = async (ws: string, path: string) => {
+    const r = await s.call(ana.token, "GET", `/v1/workspaces/${ws}/files/${path}`);
+    return r.status === 200 ? (r.data as string) : null;
+  };
+  const rules = (e: SyncEngine, text: string) => write(e, ".fontego/ignore", text);
+
+  beforeAll(async () => {
+    await s.call(s.adminToken, "POST", "/v1/workspaces", { slug: "down" });
+    for (const who of ["ana", "bea"]) await s.call(s.adminToken, "PUT", `/v1/workspaces/down/members/${who}@example.org`, { role: "editor" });
+    await put("down", "notes.md", "notes\n");
+    A = await copy(ana.token, "Ana", "down");
+    B = await copy(bea.token, "Bea", "down");
+  });
+
+  test("a file the rules here ignore stays on the server, named once with its rule, and comes down once they don't", async () => {
+    rules(B, "build/\n");
+    await put("down", "build/out.txt", "built\n");
+    const r = await B.sync();
+    expect(existsSync(join(B.root, "build/out.txt"))).toBe(false);
+    const rule = { source: ".fontego/ignore", line: 1, pattern: "build/", folder: "build" };
+    expect(r.leftOnServer).toEqual([{ path: "build/out.txt", rule }]);
+    // Not a failure, nor set aside: it is where the rules here say.
+    expect([incomplete(r), r.skipped, r.setAside]).toEqual([false, [], []]);
+    expect((await localStatus(B.root, B.state)).leftOnServer).toEqual([{ path: "build/out.txt", hash: hashOf("built\n"), rule }]);
+    expect((await localStatus(B.root, B.state)).skipped).toEqual({});
+    // A newer version stays there too, and isn't news.
+    await put("down", "build/out.txt", "built again\n");
+    const again = await B.sync();
+    expect([again.leftOnServer, again.pulled]).toEqual([[], []]);
+    expect(B.state.skipped["build/out.txt"]!.hash).toBe(hashOf("built again\n"));
+    // Without the rule it comes down, the newest version, and then syncs both ways like any other.
+    rules(B, "");
+    expect((await localStatus(B.root, B.state)).leftOnServer).toEqual([{ path: "build/out.txt", hash: hashOf("built again\n"), rule: null }]);
+    expect((await B.sync()).pulled).toEqual([{ path: "build/out.txt", status: "put" }]);
+    expect(read(B, "build/out.txt")).toBe("built again\n");
+    expect(B.state.skipped["build/out.txt"]).toBeUndefined();
+    write(B, "build/out.txt", "built by Bea\n");
+    await B.sync();
+    expect(await fileOn("down", "build/out.txt")).toBe("built by Bea\n");
+  });
+
+  test("what a copy has keeps syncing both ways when a rule comes to match it", async () => {
+    rules(B, "build/\n");
+    await A.sync();
+    write(A, "build/out.txt", "built by Ana\n");
+    await A.sync();
+    const r = await B.sync();
+    expect([r.pulled, r.leftOnServer]).toEqual([[{ path: "build/out.txt", status: "put" }], []]);
+    expect(read(B, "build/out.txt")).toBe("built by Ana\n");
+  });
+
+  test("deleted on the server while it was left there: forgotten", async () => {
+    await put("down", "build/gone.txt", "soon gone\n");
+    await B.sync();
+    expect(B.state.skipped["build/gone.txt"]?.down?.ignored).toBeDefined();
+    const hash = (await s.call(ana.token, "GET", "/v1/workspaces/down/files/build/gone.txt?meta=1")).data.hash;
+    await s.call(ana.token, "DELETE", "/v1/workspaces/down/files/build/gone.txt", { baseHash: hash });
+    await B.sync();
+    expect(B.state.skipped["build/gone.txt"]).toBeUndefined();
+    expect((await localStatus(B.root, B.state)).leftOnServer).toEqual([]);
+  });
+
+  test("a file of this copy's own where the workspace has one that the rules ignore: both stay, and it is named", async () => {
+    rules(B, "*.log\n");
+    write(B, "run.log", "Bea's log\n");
+    await put("down", "run.log", "Ana's log\n");
+    const r = await B.sync();
+    expect(r.leftOnServer).toEqual([{ path: "run.log", rule: { source: ".fontego/ignore", line: 1, pattern: "*.log" }, mine: true }]);
+    expect(read(B, "run.log")).toBe("Bea's log\n");
+    expect(await fileOn("down", "run.log")).toBe("Ana's log\n");
+    expect((await localStatus(B.root, B.state)).leftOnServer).toEqual([expect.objectContaining({ path: "run.log", mine: true })]);
+    // Without the rule, they meet as any two new files of one name do: the workspace's in place, Bea's next to it.
+    rules(B, "");
+    const met = await B.sync();
+    expect(met.conflicts.map((c) => c.path)).toEqual(["run.log"]);
+    expect(read(B, "run.log")).toBe("Ana's log\n");
+    const copyOf = readdirSync(B.root).find(isConflictCopy)!;
+    expect(read(B, copyOf)).toBe("Bea's log\n");
+    rmSync(join(B.root, copyOf));
+    await B.sync();
+  });
+
+  test("the same file here and there, once the rules let it come: it is that one, nothing to write", async () => {
+    rules(B, "*.cfg\n");
+    write(B, "app.cfg", "same\n");
+    await put("down", "app.cfg", "same\n");
+    expect((await B.sync()).leftOnServer).toEqual([expect.objectContaining({ path: "app.cfg", mine: true })]);
+    rules(B, "");
+    const r = await B.sync();
+    expect([r.pulled, r.pushed, r.conflicts]).toEqual([[], [], []]);
+    expect(B.state.files["app.cfg"]?.hash).toBe(hashOf("same\n"));
+  });
+
+  test("an ignored folder that is a symlink here leaves its files on the server, and no rules are read through a link", async () => {
+    const elsewhere = tempDir("fontego-sync-elsewhere-");
+    dirs.push(elsewhere);
+    mkdirSync(join(elsewhere, "pkg"));
+    writeFileSync(join(elsewhere, ".fontegoignore"), "!*\n"); // rules at the other end of a link are not this copy's
+    symlinkSync(elsewhere, join(B.root, "node_modules"));
+    symlinkSync(elsewhere, join(B.root, "linked"));
+    rules(B, "node_modules/\nlinked/*.tmp\n");
+    await put("down", "node_modules/pkg/index.js", "x\n");
+    await put("down", "linked/a.tmp", "x\n");
+    const r = await B.sync();
+    expect(r.leftOnServer.map((l) => l.path)).toEqual(["linked/a.tmp", "node_modules/pkg/index.js"]);
+    expect(r.skipped).toEqual([]);
+    expect(readdirSync(join(elsewhere, "pkg"))).toEqual([]);
+    rmSync(join(B.root, "node_modules"));
+    rmSync(join(B.root, "linked"));
+    rules(B, "");
+    await B.sync();
+  });
+
+  test("a clone leaves out what the workspace's own .fontegoignore files ignore, from the first one down", async () => {
+    await s.call(s.adminToken, "POST", "/v1/workspaces", { slug: "fresh" });
+    for (const who of ["ana", "bea"]) await s.call(s.adminToken, "PUT", `/v1/workspaces/fresh/members/${who}@example.org`, { role: "editor" });
+    await s.call(ana.token, "POST", "/v1/workspaces/fresh/changes", {
+      baseCommit: null,
+      ops: [
+        [".fontegoignore", "vendor/\n*.tmp\n"],
+        ["vendor/lib.js", "lib\n"],
+        // Inside a folder the top ignores: never read, so its ! takes nothing back
+        ["vendor/.fontegoignore", "!*.tmp\n"],
+        ["docs/.fontegoignore", "drafts/\n"],
+        ["docs/drafts/a.md", "draft\n"],
+        ["docs/b.md", "b\n"],
+        ["a.tmp", "tmp\n"],
+        ["notes.md", "notes\n"],
+      ].map(([path, content]) => ({ op: "put", path, content, baseHash: null })),
+    });
+    const dir = tempDir("fontego-sync-fresh-");
+    dirs.push(dir);
+    const state = newState(s.url, "fresh", "Bea");
+    await saveState(dir, state);
+    const C = new SyncEngine(dir, new Client(s.url, bea.token), state);
+    const r = await C.sync();
+    expect(r.pulled.map((p) => p.path).sort()).toEqual([".fontegoignore", "docs/.fontegoignore", "docs/b.md", "notes.md"]);
+    expect(r.leftOnServer.map((l) => [l.path, ruleTextOf(l.rule)])).toEqual([
+      ["a.tmp", ".fontegoignore:2"],
+      ["docs/drafts/a.md", "docs/.fontegoignore:1"],
+      ["vendor/.fontegoignore", ".fontegoignore:1"],
+      ["vendor/lib.js", ".fontegoignore:1"],
+    ]);
+    expect(incomplete(r)).toBe(false);
+
+    // The workspace's rules change: what they no longer ignore comes down with them, read with its own rules.
+    await put("fresh", ".fontegoignore", "*.tmp\n");
+    await put("fresh", "vendor/.fontegoignore", "*.secret\n");
+    await put("fresh", "vendor/key.secret", "k\n");
+    const after = await C.sync();
+    expect(after.pulled.map((p) => p.path).sort()).toEqual([".fontegoignore", "vendor/.fontegoignore", "vendor/lib.js"]);
+    expect(after.leftOnServer.map((l) => l.path)).toEqual(["vendor/key.secret"]);
+    expect(Object.keys(C.state.skipped).sort()).toEqual(["a.tmp", "docs/drafts/a.md", "vendor/key.secret"]);
+  });
+});
+
+const ruleTextOf = (r: { source?: string; line?: number }) => `${r.source}:${r.line}`;
 
 describe("taking an ignored file out of the workspace", () => {
   test("its copy stays where the rules ignore it, and goes where they don't", async () => {

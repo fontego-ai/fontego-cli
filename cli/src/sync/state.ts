@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import type { IgnoreMatch } from "./ignore.ts";
 import { isWorkspacePath, STATE_DIR, type Blocker, type LocalEntry } from "./local.ts";
 
 export interface SyncState {
@@ -18,7 +19,8 @@ export interface SyncState {
   files: Record<string, LocalEntry>;
   /**
    * Files the server refused (policy), by the hash that was refused: retried when the file changes, and, the same
-   * content, from `retryAt` on (the rules may have changed), waiting longer after each refusal (`tries`)
+   * content, from `retryAt` on (the rules may have changed), waiting longer after each refusal (`tries`). And files of
+   * the server's that aren't here (`down`): left on the server by this copy's ignore rules, or that can't be written here
    */
   skipped: Record<string, Skipped>;
   /** Set when the server says this person can only read; the role is checked again while changes wait to go up */
@@ -37,14 +39,18 @@ export interface Skipped {
   /** Refusals of this same content so far */
   tries?: number;
   /**
-   * Set when it is a file of the server's that can't be written here as things are (without it, a local file the
-   * server refused): its mode and the commit to bring it from, `hash` being its hash there. With `blocker`, what is in
-   * its way here, looked at every round: it comes down once that is gone. With `never`, the path itself can't be here
-   * (a name this system doesn't take, a link that could lead out): it waits until it changes on the server. With
-   * neither, it is tried again from `retryAt`.
+   * Set when it is a file of the server's that isn't here (without it, a local file the server refused): its mode and
+   * the commit to bring it from, `hash` being its hash there. With `ignored`, this copy's ignore rules leave it on the
+   * server, by that rule: it comes down once they don't. With `blocker`, what is in its way here, looked at every
+   * round: it comes down once that is gone. With `never`, the path itself can't be here (a name this system doesn't
+   * take, a link that could lead out): it waits until it changes on the server. With none of them, it is tried again
+   * from `retryAt`.
    */
-  down?: { mode: string; rev: string; blocker?: Blocker; never?: true };
+  down?: { mode: string; rev: string; ignored?: IgnoreRule; blocker?: Blocker; never?: true };
 }
+
+/** The rule that ignores a path here: as `IgnoreMatch` says it, without `ignored`. */
+export type IgnoreRule = Omit<IgnoreMatch, "ignored">;
 
 export const statePath = (root: string) => join(root, STATE_DIR, "state.json");
 
@@ -127,6 +133,8 @@ export async function loadState(root: string): Promise<SyncState> {
 function validDown(d: unknown): boolean {
   const o = d as Skipped["down"] & object;
   if (!o || typeof o !== "object" || typeof o.mode !== "string" || typeof o.rev !== "string") return false;
+  const i = o.ignored;
+  if (i !== undefined && (!i || typeof i !== "object" || typeof i.source !== "string")) return false;
   const b = o.blocker;
   return b === undefined || (!!b && isWorkspacePath(b.path) && ["folder", "file", "symlink"].includes(b.is));
 }

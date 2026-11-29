@@ -354,6 +354,20 @@ describe("a file that can't be here as things are never goes missing", () => {
     expect(readFileSync(join(A.root, "build"), "utf8")).toBe("v2\n");
   });
 
+  test("one the rules here came to ignore while it was in the way stays on the server once the way is clear", async () => {
+    const server = new FakeServer();
+    server.put("build", "theirs\n");
+    const A = copy(server);
+    mkdirSync(join(A.root, "build"));
+    await A.sync();
+    writeFileSync(join(A.root, ".fontego/ignore"), "/build\n");
+    rmSync(join(A.root, "build"), { recursive: true });
+    const r = await A.sync();
+    expect([r.pulled, r.leftOnServer.map((l) => l.path)]).toEqual([[], ["build"]]);
+    expect(existsSync(join(A.root, "build"))).toBe(false);
+    expect(A.state.skipped.build!.down).toEqual({ mode: "100644", rev: server.head, ignored: { source: ".fontego/ignore", line: 1, pattern: "/build" } });
+  });
+
   test("kept across runs: a state read again still knows, and a broken entry is forgotten", async () => {
     const server = new FakeServer();
     server.put("build", "theirs\n");

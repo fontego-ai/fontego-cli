@@ -189,6 +189,47 @@ describe("fontego CLI", () => {
     rmSync(parent, { recursive: true, force: true });
   });
 
+  test("what the rules here leave in the workspace: sync names it once, status says by which rule, check-ignore that it stays there", async () => {
+    await s.call(s.adminToken, "POST", "/v1/workspaces", { slug: "kept" });
+    await s.call(s.adminToken, "PUT", "/v1/workspaces/kept/members/ana@example.org", { role: "editor" });
+    await s.call(ana.token, "PUT", "/v1/workspaces/kept/files/README.md", { content: "kept\n" });
+    const parent = tempDir("fontego-cli-kept-");
+    const dir = `${parent}/kept`;
+    expect((await fontego(["clone", "kept", dir])).code).toBe(0);
+    await Bun.write(`${dir}/.fontego/ignore`, "drafts/\n*.bak\n");
+    await Bun.write(`${dir}/old.bak`, "mine\n");
+    for (const path of ["drafts/1.md", "drafts/2.md", "drafts/3.md", "drafts/4.md", "old.bak"]) {
+      await s.call(ana.token, "PUT", `/v1/workspaces/kept/files/${path}`, { content: `${path} from the server\n` });
+    }
+    const sync = await fontego(["sync", dir]);
+    expect(sync.code).toBe(0); // the rules here say so: nothing failed
+    expect(sync.out).toContain(
+      "left on the server 4 files ignored here by .fontego/ignore:1 (drafts/), through the folder drafts/, such as drafts/1.md (fontego status --ignored lists them)",
+    );
+    expect(sync.out).toContain("left on the server old.bak: ignored here by .fontego/ignore:2 (*.bak); the file of yours at that path stays as it is");
+    expect((await fontego(["sync", dir])).out).toBe("Up to date.\n"); // said once
+
+    const st = (await fontego(["status", dir])).out;
+    expect(st).toContain("on server 4 files ignored here by .fontego/ignore:1 (drafts/)");
+    expect(st).toContain("on server old.bak: ignored here by .fontego/ignore:2 (*.bak); the file of yours at that path stays as it is");
+    expect((await fontego(["status", dir, "--ignored"])).out).toContain("on server drafts/4.md: ignored here by .fontego/ignore:1 (drafts/), through the folder drafts/\n");
+    const json = JSON.parse((await fontego(["status", dir, "--json"])).out);
+    expect(json.leftOnServer.map((l: { path: string }) => l.path)).toEqual(["drafts/1.md", "drafts/2.md", "drafts/3.md", "drafts/4.md", "old.bak"]);
+    expect(json.leftOnServer[4]).toMatchObject({ rule: { source: ".fontego/ignore", line: 2, pattern: "*.bak" }, mine: true });
+
+    const why = await fontego(["check-ignore", `${dir}/drafts/1.md`]);
+    expect(why.out).toContain("The workspace has it, and it stays there: this copy doesn't bring it down.");
+    expect(JSON.parse((await fontego(["check-ignore", `${dir}/drafts/1.md`, "--json"])).out)).toMatchObject({ ignored: true, tracked: false, onServer: true });
+
+    // Without the rule for drafts/, they come down, and status says so before.
+    await Bun.write(`${dir}/.fontego/ignore`, "*.bak\n");
+    expect((await fontego(["status", dir])).out).toContain("on server drafts/1.md: the ignore rules here no longer leave it out, so it comes down at the next sync");
+    const down = JSON.parse((await fontego(["sync", dir, "--json"])).out);
+    expect(down.pulled.map((p: { path: string }) => p.path).sort()).toEqual(["drafts/1.md", "drafts/2.md", "drafts/3.md", "drafts/4.md"]);
+    expect(await Bun.file(`${dir}/drafts/1.md`).text()).toBe("drafts/1.md from the server\n");
+    rmSync(parent, { recursive: true, force: true });
+  });
+
   test("link sends up a folder that already exists, and keeps both on a clash", async () => {
     await s.call(s.adminToken, "POST", "/v1/workspaces", { slug: "fresh" });
     await s.call(s.adminToken, "PUT", "/v1/workspaces/fresh/members/ana@example.org", { role: "editor" });
