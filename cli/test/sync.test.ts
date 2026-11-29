@@ -897,11 +897,12 @@ describe("what a copy ignores doesn't come down to it either", () => {
   test("what a copy has keeps syncing both ways when a rule comes to match it", async () => {
     rules(B, "build/\n");
     await A.sync();
-    write(A, "build/out.txt", "built by Ana\n");
+    // Not the size of what just came down, which a scan in the same instant would take for the same file
+    write(A, "build/out.txt", "built again by Ana\n");
     await A.sync();
     const r = await B.sync();
     expect([r.pulled, r.leftOnServer]).toEqual([[{ path: "build/out.txt", status: "put" }], []]);
-    expect(read(B, "build/out.txt")).toBe("built by Ana\n");
+    expect(read(B, "build/out.txt")).toBe("built again by Ana\n");
   });
 
   test("deleted on the server while it was left there: forgotten", async () => {
