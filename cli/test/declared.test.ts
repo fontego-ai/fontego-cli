@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { CommandOutput, CommandSpec } from "@fontego/core";
-import { UsageError } from "../src/args.ts";
+import { parseCommand, usageLine, UsageError } from "../src/args.ts";
 import type { Client } from "../src/client.ts";
 import { buildRequest, checkCommand, commandsCachePath, readCommands, readFileFlags, renderOutput, runCommand } from "../src/declared.ts";
 import { agentHelp } from "../src/help.ts";
@@ -96,6 +96,29 @@ describe("what a server can make fontego do", () => {
       expect(() => run(bad)).toThrow(UsageError);
     }
     expect(() => buildRequest(spec(), { args: { WORKSPACE: "..", PATH: "a" }, flags: {} })).toThrow('WORKSPACE can\'t be empty or have an empty, "." or ".." part');
+  });
+
+  test("an argument that takes a list comes last, into the body, and gets every word left (rm WORKSPACE PATH...)", () => {
+    const list = spec({
+      args: [
+        { name: "WORKSPACE", to: "path.workspace" },
+        { name: "PATH", to: "body.paths", list: true },
+      ],
+      request: { method: "DELETE", path: "/v1/workspaces/{workspace}/files" },
+    });
+    expect(checkCommand(list, [])).toEqual([]);
+    expect(usageLine(list)).toBe("fontego rm WORKSPACE PATH...");
+    const parsed = parseCommand(list, ["demo", "a.md", "notes/", "-x"].slice(0, 3));
+    expect(parsed).toEqual({ args: { WORKSPACE: "demo" }, flags: {}, lists: { PATH: ["a.md", "notes/"] } });
+    expect(buildRequest(list, parsed).body).toEqual({ paths: ["a.md", "notes/"] });
+    expect(parseCommand(list, ["demo"], { allowMissing: true }).missing).toEqual(["PATH"]);
+    expect(() => parseCommand(list, ["demo"])).toThrow(UsageError);
+    // Only the last one, only into the body, never a secret nor stdin
+    const bad = (args: CommandSpec["args"]) => checkCommand(spec({ args, request: { method: "DELETE", path: "/v1/workspaces/{workspace}/files" } }), []).join();
+    expect(bad([{ name: "PATH", to: "body.paths", list: true }, { name: "WORKSPACE", to: "path.workspace" }])).toContain("must be the last argument");
+    expect(bad([{ name: "WORKSPACE", to: "path.workspace" }, { name: "PATH", to: "query.paths", list: true }])).toContain("go into the body");
+    expect(bad([{ name: "WORKSPACE", to: "path.workspace" }, { name: "PATH", to: "body.paths", list: true, stdin: true, optional: true }])).toContain("no secret nor stdin");
+    expect(bad([{ name: "WORKSPACE", to: "path.workspace" }, { name: "PATH", to: "body.paths", list: "yes" as never }])).toContain("list is true or false");
   });
 
   test("the commands a server declares that this fontego won't run are kept apart, with why", () => {

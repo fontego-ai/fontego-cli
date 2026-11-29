@@ -25,13 +25,15 @@ export async function askMissing<A extends UsageArg>(u: Usage & { args?: A[] }, 
   for (const arg of missing) {
     const title = `${arg.name}${arg.description ? ` (${arg.description})` : ""}:`;
     const source = opts.sourceFor(arg, parsed.args);
+    // One value is asked for, also for an argument that takes a list: more are given on the command line
+    const put = (v: string) => (arg.list ? ((parsed.lists ??= {})[arg.name] = [v]) : (parsed.args[arg.name] = v));
     if (!source) {
-      parsed.args[arg.name] = await askText(title.slice(0, -1));
+      put(await askText(title.slice(0, -1)));
       continue;
     }
     const choices = await source.load();
     if (!choices.length) throw new UsageError(`Nothing to pick for ${arg.name}: ${usageLine(u)}`);
-    parsed.args[arg.name] = (await choose(title, choices)).value;
+    put((await choose(title, choices)).value);
   }
   delete parsed.missing;
   writeStderr(`Same as: ${forPerson(commandLine(u, parsed, opts.instance))}\n`);
@@ -56,6 +58,8 @@ export function commandLine(u: Usage, parsed: Parsed, instance?: string): string
   const parts = ["fontego", ...u.name.split(" ")];
   for (const a of u.args ?? []) {
     const hidden = ("secret" in a && a.secret) || ("stdin" in a && a.stdin);
+    const list = parsed.lists?.[a.name];
+    if (list && !hidden) parts.push(...list.map(quote));
     const v = parsed.args[a.name];
     if (v === undefined || hidden) continue;
     parts.push(...(a.rest ? v.split(" ") : [v]).map(quote));

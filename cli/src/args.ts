@@ -17,8 +17,10 @@ export interface ArgPick {
 export interface UsageArg {
   name: string;
   optional?: boolean;
-  /** The last argument may take every remaining word */
+  /** The last argument may take every remaining word, as one text joined by spaces */
   rest?: boolean;
+  /** The last argument may take every remaining word, each a value of its own: a list (`fontego rm WORKSPACE PATH...`) */
+  list?: boolean;
   description?: string;
   /** Left out at a terminal, a person picks it from this list */
   pick?: ArgPick;
@@ -106,7 +108,7 @@ export const usageLine = (u: Usage): string =>
   [
     `fontego ${u.name}`,
     ...(u.args ?? []).map((a) => {
-      const name = a.rest ? `${a.name}...` : a.name;
+      const name = a.rest || a.list ? `${a.name}...` : a.name;
       return a.optional ? `[${name}]` : name;
     }),
     ...(u.flags ?? []).map((f) => {
@@ -118,6 +120,8 @@ export const usageLine = (u: Usage): string =>
 export interface Parsed {
   /** Positional values by argument name */
   args: Record<string, string>;
+  /** The values of an argument that takes a list, by its name: one or more */
+  lists?: Record<string, string[]>;
   /** Flag values by flag name; only flags that were given */
   flags: Record<string, string | number | boolean>;
   /** Required arguments left out, when the caller asks for them instead of an error (allowMissing) */
@@ -164,15 +168,19 @@ export function parseCommand(u: Usage, tokens: string[], opts: { allowMissing?: 
   }
 
   const specs = u.args ?? [];
-  if (specs.at(-1)?.rest && positional.length > specs.length) positional.splice(specs.length - 1, Infinity, positional.slice(specs.length - 1).join(" "));
+  const last = specs.at(-1);
+  if (last?.rest && positional.length > specs.length) positional.splice(specs.length - 1, Infinity, positional.slice(specs.length - 1).join(" "));
+  // An argument that takes a list takes every word from its place on
+  const lists: Record<string, string[]> = {};
+  if (last?.list && positional.length >= specs.length) lists[last.name] = positional.splice(specs.length - 1, Infinity);
   if (positional.length > specs.length) throw new UsageError(`Too many arguments: ${usageLine(u)}`);
   const args: Record<string, string> = {};
   const missing: string[] = [];
   specs.forEach((a, i) => {
     const v = positional[i];
     if (v !== undefined) args[a.name] = v;
-    else if (!a.optional) missing.push(a.name);
+    else if (!a.optional && !(a.name in lists)) missing.push(a.name);
   });
   if (missing.length && !opts.allowMissing) throw new UsageError(usageLine(u));
-  return { args, flags, ...(missing.length ? { missing } : {}) };
+  return { args, flags, ...(Object.keys(lists).length ? { lists } : {}), ...(missing.length ? { missing } : {}) };
 }

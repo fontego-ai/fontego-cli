@@ -26,6 +26,11 @@ export interface CommandArg {
    * stdin (`< file`, or a pipe)
    */
   stdin?: boolean;
+  /**
+   * Takes one value or more, as a list in the body: the last argument, and only into the body. Every word left on the
+   * command line goes into it (`fontego rm WORKSPACE PATH...`), and an MCP field takes a list
+   */
+  list?: boolean;
   description?: string;
   /** The values it can take: help lists a fixed list, and a person who left it out at a terminal picks one */
   choices?: CommandChoices;

@@ -177,6 +177,14 @@ export function checkCommand(spec: CommandSpec, builtins: Iterable<string>): str
   for (const a of args) if (a.secret && !a.optional) out.push(`${at}: ${a.name} is a secret, so it must be optional (left out, it is asked for)`);
   if (args.some((a) => a.secret || a.stdin) && spec.aliases?.length) out.push(`${at}: it may read stdin, so it can't have other names`);
   for (const a of args) if (a.stdin && !a.optional) out.push(`${at}: ${a.name} comes from stdin when left out, so it must be optional`);
+  // A list takes the rest of the command line, so it comes last; it is sent as a list, which only a body holds
+  args.forEach((a, i) => {
+    if (a.list === undefined) return;
+    if (a.list !== true && a.list !== false) out.push(`${at}: ${a.name}: list is true or false`);
+    else if (a.list && (i !== args.length - 1 || !a.to.startsWith("body.") || a.secret || a.stdin)) {
+      out.push(`${at}: ${a.name} takes a list, so it must be the last argument, go into the body, and be no secret nor stdin`);
+    }
+  });
   args.forEach((a, i) => {
     if (a.choices) out.push(...checkChoices(a.choices, args.slice(0, i)).map((p) => `${at}: ${a.name}: ${p}`));
   });
@@ -227,7 +235,7 @@ export function buildRequest(spec: CommandSpec, parsed: Parsed, files: Record<st
     if (f.file && v !== undefined && !isUnset(f, v) && !(f.name in files)) throw new Error(`--${f.name}: the file wasn't read`);
   }
   try {
-    return requestOf(spec, parsed, files);
+    return requestOf(spec, { args: { ...parsed.args, ...parsed.lists }, flags: parsed.flags }, files);
   } catch (e) {
     if (e instanceof CommandInputError) throw new UsageError(e.missing ? usageLine(spec) : e.message);
     throw e;
@@ -329,7 +337,7 @@ export async function runCommand(spec: CommandSpec, parsed: Parsed, client: Clie
   }
   const req = buildRequest(spec, parsed, await readFileFlags(spec, parsed));
   const res = await client.call(req.method, req.path, { query: req.query, body: req.body });
-  const shown = Object.fromEntries(Object.entries(parsed.args).filter(([name]) => !spec.args?.find((a) => a.name === name)?.secret));
+  const shown = Object.fromEntries(Object.entries({ ...parsed.args, ...parsed.lists }).filter(([name]) => !spec.args?.find((a) => a.name === name)?.secret));
   const vars: TemplateVars = { url: client.baseUrl, ...shown, ...parsed.flags };
 
   if (spec.output.kind === "raw") {

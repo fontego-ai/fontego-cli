@@ -451,6 +451,7 @@ export const PutOpSchema = z.object({
   mode: FileModeSchema.optional(),
 });
 
+/** baseHash: the file's hash; or a folder's, as a listing gives it, to delete the folder whole if it is still that one */
 export const DeleteOpSchema = z.object({ op: z.literal("delete"), path: z.string(), baseHash: z.string() });
 
 export const MoveOpSchema = z.object({ op: z.literal("move"), from: z.string(), to: z.string(), baseHash: z.string() });
@@ -481,6 +482,25 @@ export const FileWriteBody = z.object({
 });
 
 export const FileDeleteBody = z.object({ baseHash: z.string().optional(), message: Text(10_000).optional() });
+
+/** The most files and folders one delete names (DELETE /workspaces/{ws}/files): as many as a change set's operations. */
+export const MAX_DELETE_PATHS = MAX_OPS;
+
+/**
+ * Deleting files and folders in one commit, each only if it is still the version read: `rev`, the commit they were
+ * read at (what `ls`, `cat` and `search` answer as rev), for any number of them; or, for one alone, `baseHash`, its
+ * hash (a folder's too, as `ls` gives it). A folder goes whole, with everything in it. One path alone may come as a
+ * text, as CLIs that knew only one file send it.
+ */
+export const DeleteFilesBody = z.object({
+  paths: z.union([
+    z.array(z.string()).min(1, "name at least one file or folder").max(MAX_DELETE_PATHS, `at most ${MAX_DELETE_PATHS} at once: split them`),
+    z.string(),
+  ]),
+  rev: z.string().optional(),
+  baseHash: z.string().optional(),
+  message: Text(10_000).optional(),
+});
 
 export const FileMoveBody = z.object({ from: z.string(), to: z.string(), baseHash: z.string().optional(), message: Text(10_000).optional() });
 
