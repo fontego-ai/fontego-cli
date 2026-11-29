@@ -168,6 +168,9 @@ per-workspace access.
   and their agent if one did it) and in which files; without \`--workspace\`, in every workspace you can read. Pages go
   on with \`--cursor\` and the \`next\` of the answer. \`fontego ls WORKSPACE --last\` says when each file or folder
   last changed. Look before reworking something someone just changed.
+- \`fontego search WORKSPACE TEXT --json\` gives each line that has the text, case ignored (\`--path FOLDER\` for
+  one folder); \`"complete": false\` means there is more than the answer holds. To count, add \`--files\`: each file
+  that has it and how many of its lines do, and in \`total\` how many files and lines in all, past the limit too.
 
 ## Work on a synced folder
 
@@ -196,7 +199,10 @@ You can read and change single files without a synced folder:
   applied in order; it is also the way to send texts exactly, line breaks included. \`--base\` makes the edits on the
   version you read and merges them with what changed since; pass it when you have the hash.
 - \`fontego write WORKSPACE PATH --base HASH < FILE\`: the whole file (without \`--base\`, only a new one).
-  \`fontego mv\` and \`fontego rm\` take \`--base\` too.
+  \`fontego mv\` takes \`--base\` too.
+- \`fontego rm WORKSPACE PATH... --rev REV --json\`: delete files and folders (a folder with all it holds) in one
+  commit. \`REV\` is the commit you read them at: the \`rev\` of \`fontego ls\`, \`cat\` or \`search\` with \`--json\`.
+  Each goes only if it is still as it was there, else nothing is deleted. One alone may take its \`--base HASH\`.
 - The answer gives the new \`hash\` for your next change. A conflict (exit code 4: the text isn't there, is there more
   than once, or someone changed the same lines) writes nothing: read the file again and redo your change on it.
 

@@ -802,11 +802,38 @@ export interface SyncResponse {
   changes: SyncChange[];
 }
 
+/** A line that has the text: its file, its number and the line (around the text, when it is long). */
 export interface SearchHit {
   path: string;
   line: number;
   text: string;
 }
+
+/** With files=1: a file that has the text, and how many of its lines do. */
+export interface SearchFile {
+  path: string;
+  lines: number;
+}
+
+interface SearchAnswer {
+  /** The commit searched (null in an empty workspace): what fontego rm --rev takes, to delete what was found */
+  rev: string | null;
+  /** false when there is more than the answer holds: past the limit, or past what one answer carries */
+  complete: boolean;
+}
+
+/** GET /workspaces/{ws}/search: each line that has the text, in the order of the files. */
+export interface SearchLinesResponse extends SearchAnswer {
+  hits: SearchHit[];
+}
+
+/** GET /workspaces/{ws}/search?files=1: each file that has the text, and the totals, past the limit too. */
+export interface SearchFilesResponse extends SearchAnswer {
+  hits: SearchFile[];
+  total: { files: number; lines: number };
+}
+
+export type SearchResponse = SearchLinesResponse | SearchFilesResponse;
 
 // --- Writing ---
 
