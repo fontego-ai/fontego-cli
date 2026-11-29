@@ -387,8 +387,11 @@ export interface ChangeEntry {
 export interface PathRule {
   kind: "protected" | "rejected";
   pattern: string;
-  /** The workspace's own list, or the instance's default while the workspace has none of that kind */
-  from: "workspace" | "instance";
+  /**
+   * The workspace's own list, or the instance's default while the workspace has none of that kind; "instructions": a
+   * file the workspace names as its instructions for agents, which is protected for that alone
+   */
+  from: "workspace" | "instance" | "instructions";
 }
 
 export interface AdminWorkspace extends WorkspaceInfo {
@@ -497,6 +500,11 @@ export interface WorkspaceInfo {
   icon: WorkspaceIcon | null;
   /** Its tags, as they are kept (normalizeTag), in the order its admins gave them */
   tags: string[];
+  /**
+   * The files its admins name for agents to read before working in it, in that order (instructions.ts). Only its
+   * admins can write them: naming a file protects it.
+   */
+  instructions: string[];
 }
 
 /**
