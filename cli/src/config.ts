@@ -10,7 +10,9 @@
 // A keychain gives nothing back while it is locked (the GNOME one, just after the computer starts, until the person
 // signs in to the desktop), the same as when there is nothing in it. So config.json notes the addresses whose sign-in
 // fontego keeps in the keychain (`keychain`, no secret): nothing back for one of them means the keychain isn't open
-// yet, not that the person signed out, and fontego waits for it (keychainUnavailable).
+// yet, not that the person signed out, and fontego waits for it (keychainUnavailable). And a process keeps the
+// connection to the keychain it made first: when the keychain's service starts again (GNOME's, after it crashed), every
+// call through it fails for good, so fontego then goes through a process of its own for each one (secretsInChild).
 //
 // An instance's address is https, or plain http only to this machine (loopback) unless the person accepted it for that
 // instance (fontego login --allow-http) or for FONTEGO_URL (FONTEGO_ALLOW_HTTP=1): over plain http every password,
@@ -21,6 +23,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, sta
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { ClientError } from "./client.ts";
+import { thisFontego } from "./self.ts";
 
 export interface Instance {
   alias: string;
@@ -279,22 +282,105 @@ function noteKept(url: string, kept: boolean, env = process.env) {
   writeRegistry({ ...r, keychain: kept ? [...r.keychain, u] : r.keychain.filter((k) => k !== u) }, env);
 }
 
-/** The keychain as fontego uses it; `secrets` is Bun.secrets, or a stand-in for tests. */
-export function keychainStore(secrets: Pick<typeof Bun.secrets, "get" | "set" | "delete"> = Bun.secrets, env = process.env): CredentialStore {
+/** What fontego uses of Bun.secrets (a stand-in, in tests). */
+export type Secrets = Pick<typeof Bun.secrets, "get" | "set" | "delete">;
+
+/** The word that makes fontego run one keychain operation for another fontego (keychainChild); not a command. */
+export const KEYCHAIN_CHILD = "__keychain";
+
+/** How long a keychain operation in a process of its own may take: its keychain may ask the person to unlock it. */
+const CHILD_WAIT_MS = 120_000;
+
+/**
+ * Bun.secrets in a fontego of its own: each call runs `fontego __keychain` (keychainChild) with the operation on its
+ * stdin, so no value ever goes on a command line, and reads the answer from its stdout. A new process connects to the
+ * keychain anew.
+ */
+export function secretsInChild(command = thisFontego()): Secrets {
+  const run = async (op: Record<string, unknown>): Promise<unknown> => {
+    const child = Bun.spawn([...command, KEYCHAIN_CHILD], { stdin: new TextEncoder().encode(JSON.stringify(op)), stdout: "pipe", stderr: "ignore" });
+    const timer = setTimeout(() => child.kill(), CHILD_WAIT_MS);
+    try {
+      const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+      let answer: { value?: unknown; error?: string };
+      try {
+        answer = JSON.parse(out);
+      } catch {
+        throw new Error(`a fontego of its own couldn't reach it either (exit code ${code})`);
+      }
+      if (answer.error) throw new Error(answer.error);
+      return answer.value ?? null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  return {
+    get: (o) => run({ op: "get", ...o }) as Promise<string | null>,
+    set: async (o) => void (await run({ op: "set", ...o })),
+    delete: (o) => run({ op: "delete", ...o }) as Promise<boolean>,
+  };
+}
+
+/**
+ * `fontego __keychain`: one keychain operation for another fontego (secretsInChild), read from stdin as JSON, and its
+ * answer on stdout, `{"value": ...}` or `{"error": "..."}`. Only fontego's own entries.
+ */
+export async function keychainChild(): Promise<never> {
+  let answer: { value: unknown } | { error: string };
+  try {
+    const op = JSON.parse(await new Response(Bun.stdin.stream()).text()) as { op: string; service: string; name: string; value?: string };
+    if (op.service !== SERVICE || typeof op.name !== "string") throw new Error("only fontego's own sign-ins");
+    const where = { service: SERVICE, name: op.name };
+    let value: unknown;
+    if (op.op === "get") value = await Bun.secrets.get(where);
+    else if (op.op === "set" && typeof op.value === "string") await Bun.secrets.set({ ...where, value: op.value });
+    else if (op.op === "delete") value = await Bun.secrets.delete(where);
+    else throw new Error(`no keychain operation "${op.op}"`);
+    answer = { value: value ?? null };
+  } catch (e) {
+    answer = { error: (e as Error)?.message ?? String(e) };
+  }
+  console.log(JSON.stringify(answer));
+  process.exit("error" in answer ? 1 : 0);
+}
+
+/**
+ * The keychain as fontego uses it: `secrets` is Bun.secrets (or a stand-in, in tests), and `fresh` gives the same in
+ * a process of its own (secretsInChild). When this process's connection fails and a fresh one gets through, its
+ * keychain service was started again since it connected, and every call goes through a fresh one from then on.
+ */
+export function keychainStore(secrets: Secrets = Bun.secrets, env = process.env, fresh: () => Secrets = () => secretsInChild()): CredentialStore {
+  let stale = false;
+  const call = async <T>(f: (s: Secrets) => Promise<T>): Promise<T> => {
+    if (!stale) {
+      try {
+        return await f(secrets);
+      } catch {
+        // this process's connection: maybe one to a keychain service that isn't there any more
+      }
+    }
+    try {
+      const answer = await f(fresh());
+      stale = true;
+      return answer;
+    } catch (e) {
+      throw failed(e);
+    }
+  };
   return {
     kind: "keychain",
     async get(url) {
-      const v = await secrets.get({ service: SERVICE, name: normalizeUrl(url) }).catch((e) => Promise.reject(failed(e)));
+      const v = await call((s) => s.get({ service: SERVICE, name: normalizeUrl(url) }));
       if (!v) return null;
       noteKept(url, true, env); // kept by an earlier fontego, which didn't note it
       return JSON.parse(v) as Credential;
     },
     async set(url, c) {
-      await secrets.set({ service: SERVICE, name: normalizeUrl(url), value: JSON.stringify(c) }).catch((e) => Promise.reject(failed(e)));
+      await call((s) => s.set({ service: SERVICE, name: normalizeUrl(url), value: JSON.stringify(c) }));
       noteKept(url, true, env);
     },
     async delete(url) {
-      await secrets.delete({ service: SERVICE, name: normalizeUrl(url) }).catch((e) => Promise.reject(failed(e)));
+      await call((s) => s.delete({ service: SERVICE, name: normalizeUrl(url) }));
       noteKept(url, false, env);
     },
     kept(url) {

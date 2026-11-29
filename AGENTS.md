@@ -80,7 +80,11 @@ and scripts explore workspaces and keep a local folder in sync. The server and t
   when the keychain fails outright, `connect` still answers, its `StoredAuth` reads the sign-in at the first request,
   and until it can every request fails with `keychain_unavailable` (a ClientError of status 0, exit code 6): `fontego
   watch` waits for it as it waits for a server it can't reach, saying so once, and `fontego sessions` says "keychain
-  locked". Each command goes to `--instance`, `FONTEGO_INSTANCE`, the synced folder's
+  locked". A process keeps the connection to the keychain it made first, and when the keychain's service starts again
+  (GNOME's, after it crashed) every call through it fails for good ("The name :1.14 was not provided by any .service
+  files"): a call that fails here is tried once in a fontego of its own (`fontego __keychain`, not a command: the
+  operation on its stdin, never on a command line, the answer on its stdout, only fontego's entries), and once that one
+  gets through, every call goes that way (`secretsInChild`, `self.ts` says how fontego runs itself). Each command goes to `--instance`, `FONTEGO_INSTANCE`, the synced folder's
   instance, or the default (`connect.ts`). Sessions renew by themselves under a lock: two processes swapping the same
   refresh token would make the server close the session. The lock is never taken from a process that still runs, and
   login and logout swap the credential under it too. Signing in as another account than before says so
@@ -192,6 +196,7 @@ and scripts explore workspaces and keep a local folder in sync. The server and t
 | `cli/src/commands/setup.ts` | `fontego setup`: the skill and writing or removing it |
 | `cli/src/commands/mcp.ts`, `cli/src/mcp/` | `fontego mcp`, `mcp add`, `mcp remove`, `mcp header` and `mcp proxy`: where each agent keeps its MCP servers and the entry for Fontego (`configs.ts`), and the stdio proxy (`proxy.ts`) |
 | `cli/src/version.ts` | The CLI's version, read from `cli/package.json` |
+| `cli/src/self.ts` | This fontego as another program runs it: the executable, or Bun with the source as the executable runs (`BUN_ALONE`) |
 | `scripts/build.ts`, `scripts/macho.ts`, `scripts/npm-launcher.cjs`, `scripts/npm-readme.md`, `install.sh` | The release: executables (`macho.ts`: the signature of the macOS ones), npm packages and the install script (see above) |
 | `Dockerfile`, `.github/workflows/image.yml` | The command's container image and the workflow that publishes it (see How to work) |
 | `.github/workflows/ci.yml` | Every pull request and push to `main`: the typecheck and `bun test`, with fontego-app's `main` next to the repo for the server the tests start. No secrets, so forks run it too |

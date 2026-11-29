@@ -20,30 +20,39 @@ let home: string;
 let token: string;
 const env = () => ({ ...process.env, XDG_CONFIG_HOME: home, FONTEGO_URL: "", FONTEGO_TOKEN: "", FONTEGO_INSTANCE: "" });
 
-/** Bun.secrets as a locked GNOME keychain behaves: nothing back from get, a set that fails, a delete that does nothing. */
+/**
+ * Bun.secrets as the GNOME keychain behaves, in this process and in a fresh one (the process of its own fontego goes
+ * through when this one's connection fails). Locked: nothing back from get, a set that fails, a delete that does
+ * nothing. `broken`: the keychain fails outright, for any process. `restarted`: its service started again since this
+ * process connected, which then fails for good, while a fresh one gets through.
+ */
 function standIn() {
   const items = new Map<string, string>();
-  const k = { locked: false, broken: null as string | null, gets: 0 };
-  const check = () => {
-    if (k.broken) throw Object.assign(new Error(k.broken), { code: "ERR_SECRETS_PLATFORM_ERROR" });
+  const k = { locked: false, broken: null as string | null, restarted: false, calls: { here: 0, fresh: 0 } };
+  const platform = (message: string) => Object.assign(new Error(message), { code: "ERR_SECRETS_PLATFORM_ERROR" });
+  const secrets = (where: "here" | "fresh") => {
+    const check = () => {
+      k.calls[where]++;
+      if (k.broken) throw platform(k.broken);
+      if (where === "here" && k.restarted) throw platform("The name :1.14 was not provided by any .service files (code: 2)");
+    };
+    return {
+      async get({ name }: { service: string; name: string }) {
+        check();
+        return k.locked ? null : (items.get(name) ?? null);
+      },
+      async set({ name, value }: { service: string; name: string; value: string }) {
+        check();
+        if (k.locked) throw platform("Cannot create an item in a locked collection (code: 2)");
+        items.set(name, value);
+      },
+      async delete({ name }: { service: string; name: string }) {
+        check();
+        return k.locked ? false : items.delete(name);
+      },
+    };
   };
-  const secrets = {
-    async get({ name }: { service: string; name: string }) {
-      k.gets++;
-      check();
-      return k.locked ? null : (items.get(name) ?? null);
-    },
-    async set({ name, value }: { service: string; name: string; value: string }) {
-      check();
-      if (k.locked) throw Object.assign(new Error("Cannot create an item in a locked collection (code: 2)"), { code: "ERR_SECRETS_PLATFORM_ERROR" });
-      items.set(name, value);
-    },
-    async delete({ name }: { service: string; name: string }) {
-      check();
-      return k.locked ? false : items.delete(name);
-    },
-  };
-  return { k, items, store: keychainStore(secrets as never, env()) };
+  return { k, items, store: keychainStore(secrets("here") as never, env(), () => secrets("fresh") as never) };
 }
 
 const errorOf = (p: Promise<unknown>) => p.then(() => null, (e: unknown) => e as ClientError);
@@ -96,6 +105,19 @@ describe("a keychain that isn't open", () => {
     expect([e.status, e.code, e.message]).toEqual([0, KEYCHAIN_UNAVAILABLE, "The system keychain can't be used now: Could not connect: No such file or directory (code: 1)."]);
     k.broken = null;
     expect((await conn.client.me()).user.email).toBe("ana@example.org");
+  });
+
+  test("its service started again since this process connected: from then on each call goes through a fresh process", async () => {
+    const { k, store } = standIn();
+    await store.set(s.url, { type: "token", token });
+    k.restarted = true; // GNOME's keychain, started again after it crashed, while a watch runs
+    const conn = await connect({ alias: "here", store }, env());
+    expect((await conn.client.me()).user.email).toBe("ana@example.org");
+    const here = k.calls.here;
+    await store.set(s.url, { type: "token", token });
+    expect(await store.get(s.url)).toEqual({ type: "token", token });
+    expect(k.calls.here).toBe(here); // this process's connection isn't tried again
+    expect(k.calls.fresh).toBe(3);
   });
 
   test("a sign-in an earlier fontego kept there is noted the first time it is read; signing out forgets it", async () => {
