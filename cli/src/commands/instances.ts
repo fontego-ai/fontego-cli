@@ -27,6 +27,7 @@ import {
   instanceByAlias,
   instanceByUrl,
   instanceUrl,
+  KEYCHAIN_UNAVAILABLE,
   listInstances,
   plainHttp,
   rememberStore,
@@ -56,12 +57,22 @@ class NoBrowserHere extends Error {}
 const reach = (scope: TokenScope) =>
   `${scope.access === "write" ? "reads and writes" : "only reads"} in ${scope.workspaces === "all" ? "all your workspaces" : scope.workspaces.join(", ")}`;
 
-type Status = "active" | "ends soon" | "ended" | "signed out" | "token";
+type Status = "active" | "ends soon" | "ended" | "signed out" | "token" | "keychain locked";
 
-/** How an instance stands on this machine, from what is stored (no network): a token that ended has ended too. */
+/**
+ * How an instance stands on this machine, from what is stored (no network): a token that ended has ended too. A
+ * keychain that isn't open, with the sign-in kept there, is no sign-out.
+ */
 async function statusOf(i: Instance, store: CredentialStore): Promise<{ status: Status; endsAt: string | null; credential: SavedCredential["type"] | null }> {
-  const c: SavedCredential | null = await store.get(i.url);
-  if (!c) return { status: "signed out", endsAt: null, credential: null };
+  const locked = { status: "keychain locked" as const, endsAt: null, credential: null };
+  let c: SavedCredential | null;
+  try {
+    c = await store.get(i.url);
+  } catch (e) {
+    if ((e as { code?: string })?.code === KEYCHAIN_UNAVAILABLE) return locked;
+    throw e;
+  }
+  if (!c) return store.kept?.(i.url) ? locked : { status: "signed out", endsAt: null, credential: null };
   if (c.type === "token") {
     const ended = c.expiresAt !== undefined && Date.parse(c.expiresAt) <= Date.now();
     return { status: ended ? "ended" : "token", endsAt: c.expiresAt ?? null, credential: "token" };

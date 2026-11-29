@@ -4,6 +4,7 @@ import { mkdir } from "node:fs/promises";
 import { dirname, relative, resolve, sep } from "node:path";
 import { UsageError, type UsageArg } from "../args.ts";
 import { ClientError } from "../client.ts";
+import { KEYCHAIN_UNAVAILABLE } from "../config.ts";
 import type { Connection } from "../connect.ts";
 import { localStatus, ruleText, SyncEngine, whatItTakes, type SyncReport } from "../sync/engine.ts";
 import { loadIgnoreRules } from "../sync/ignore.ts";
@@ -304,11 +305,14 @@ export const folderCommands: Builtin[] = [
           } else if (!rc.json) for (const l of describeReport(r)) log(l);
         },
         onError: (e) => {
-          // Signed out (the session ended, or the token was refused): wait, and say so once.
+          // Signed out (the session ended, or the token was refused), or the keychain with the sign-in isn't open yet
+          // (just after the computer starts): wait, and say so once.
           const line =
             e instanceof ClientError && e.status === 401
               ? `paused: ${e.message} Sign in again (fontego login ${conn.label}) and it carries on by itself.`
-              : `sync failed: ${e.message}`;
+              : e instanceof ClientError && e.code === KEYCHAIN_UNAVAILABLE
+                ? `waiting for the keychain: ${e.message} It carries on by itself once it opens; if the sign-in was taken out of it, sign in again (fontego login ${conn.label}).`
+                : `sync failed: ${e.message}`;
           if (line !== lastError) log(line);
           lastError = line;
         },

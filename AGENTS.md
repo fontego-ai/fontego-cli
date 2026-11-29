@@ -12,7 +12,8 @@ and scripts explore workspaces and keep a local folder in sync. The server and t
   With `--json` nothing is ever asked, help and errors are JSON too, and the exit codes mean the same everywhere
   (`cli/src/output.ts`, written also in the agents' guide, `AGENT_INTRO` in `help.ts`: change both together). An
   error answer's code comes from its status (`exitOf`), except a 422 that names a file (the server refusing it) and an
-  archived workspace, both 5 (not allowed); 502, 503 and 504 are 6 (try again later). A sync leaves with 7 only for
+  archived workspace, both 5 (not allowed); 502, 503 and 504 are 6 (try again later), and so is a keychain that isn't
+  open yet (`keychain_unavailable`, below). A sync leaves with 7 only for
   something new left undone: a file refused again as it was is set aside as before (`setAside`), and doesn't count.
 - **What a person reads is one way everywhere.** Dates and times are in the time zone of the machine that prints
   them, written the same way in every language (`core/src/dates.ts`: 2026-11-22, 2026-11-22 17:55, 17:55:12), used by
@@ -72,7 +73,14 @@ and scripts explore workspaces and keep a local folder in sync. The server and t
   a new sign-in takes the name of the session it replaces while that one is still open, so the computer's name only
   names a machine's first session. `config.json` lists the instances under short aliases and holds no secrets;
   credentials go to the system keychain (`Bun.secrets`), or to `credentials.json` (0600, in a 0700 folder, written under
-  a random name) where there is none. Each command goes to `--instance`, `FONTEGO_INSTANCE`, the synced folder's
+  a random name) where there is none. A keychain gives nothing back while it is locked (GNOME's, just after the
+  computer starts, until the person signs in to the desktop), as if it held nothing: `config.json` notes the addresses
+  whose sign-in fontego keeps there (`keychain`, written when it saves one or finds one an earlier fontego saved,
+  cleared when it removes it), so nothing back for one of them is a keychain not open yet, not a sign-out. Then, and
+  when the keychain fails outright, `connect` still answers, its `StoredAuth` reads the sign-in at the first request,
+  and until it can every request fails with `keychain_unavailable` (a ClientError of status 0, exit code 6): `fontego
+  watch` waits for it as it waits for a server it can't reach, saying so once, and `fontego sessions` says "keychain
+  locked". Each command goes to `--instance`, `FONTEGO_INSTANCE`, the synced folder's
   instance, or the default (`connect.ts`). Sessions renew by themselves under a lock: two processes swapping the same
   refresh token would make the server close the session. The lock is never taken from a process that still runs, and
   login and logout swap the credential under it too. Signing in as another account than before says so

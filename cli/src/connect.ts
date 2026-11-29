@@ -15,10 +15,13 @@ import {
   instanceByAlias,
   instanceByUrl,
   instanceUrl,
+  KEYCHAIN_UNAVAILABLE,
   legacyLogin,
   listInstances,
   migrateLegacy,
   normalizeUrl,
+  type Credential,
+  type CredentialStore,
   type Instance,
 } from "./config.ts";
 
@@ -56,7 +59,8 @@ export const notSignedIn = (target?: string) =>
     `Run: fontego login ${target ?? "URL"} (or set FONTEGO_URL and FONTEGO_TOKEN).`,
   );
 
-export async function connect(opts: { alias?: string; folderUrl?: string } = {}, env = process.env): Promise<Connection> {
+/** `store`: where the credentials are, credentialStore(env) unless given (a stand-in keychain, in tests) */
+export async function connect(opts: { alias?: string; folderUrl?: string; store?: CredentialStore } = {}, env = process.env): Promise<Connection> {
   if (env.FONTEGO_URL && env.FONTEGO_TOKEN) {
     const url = instanceUrl(env.FONTEGO_URL, {
       allowHttp: env.FONTEGO_ALLOW_HTTP === "1",
@@ -95,9 +99,19 @@ export async function connect(opts: { alias?: string; folderUrl?: string } = {},
     allowHttp: instance.allowHttp,
     httpHint: `If the network is yours and you accept that, sign in again with: fontego login ${instance.alias} --allow-http`,
   });
-  const store = await credentialStore(env);
-  const cred = await store.get(instance.url);
-  if (!cred) throw notSignedIn(instance.alias);
+  const store = opts.store ?? (await credentialStore(env));
+  // A keychain that isn't open (locked, or not started yet: just after the computer starts) is no sign-out. Its
+  // sign-in is read at the first request, which until then fails as a server that can't be reached would (exit 6),
+  // and `fontego watch` waits for it. Nothing in it for an address fontego doesn't keep there: not signed in.
+  let cred: Credential | null = null;
+  let unopened = false;
+  try {
+    cred = await store.get(instance.url);
+  } catch (e) {
+    if ((e as ClientError)?.code !== KEYCHAIN_UNAVAILABLE) throw e;
+    unopened = true;
+  }
+  if (!cred && !unopened && !store.kept?.(instance.url)) throw notSignedIn(instance.alias);
   const auth = new StoredAuth(instance, store, cred);
   return { instance, url: instance.url, client: new Client(instance.url, auth), auth, label: instance.alias };
 }

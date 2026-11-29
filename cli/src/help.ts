@@ -148,7 +148,7 @@ per-workspace access.
 - Exit codes: 0 ok, 1 error, 2 not logged in or token rejected, 3 not found, 4 conflict (the file changed since you
   read it, the name is taken, the text to edit isn't there exactly once), 5 not allowed (your role, a token's reach,
   or the rules: a protected or rejected path, a secret, a file too big, an archived workspace), 6 the server can't be
-  reached or is too busy now (try again later), 7 a sync that left something new undone (a file refused for the first
+  reached or is too busy now, or this machine's keychain isn't open yet (try again later), 7 a sync that left something new undone (a file refused for the first
   time, something that couldn't be read, changes that still wait: the output says what, with \`"complete": false\`,
   and the next sync tries again). A file refused before, unchanged, is listed in \`setAside\` and doesn't make it 7.
 - Nothing is ever asked of you, nor of anyone with \`--json\`: an argument left out is a usage error, which lists the
