@@ -490,7 +490,13 @@ export interface WorkspaceInfo {
   category: string;
   createdAt: string;
   head: string | null;
+  /** What the credential asking may do in it: a token or a connected app never manages a workspace (editor at most), and one that only reads, reads */
   role: Role | null;
+  /**
+   * Its person's own role, only when the credential asking (a token, a connected app) may do less than them: what to
+   * tell that person they are, where `role` is what this credential can do for them
+   */
+  personRole?: Role;
   /** Date of the last change, if any */
   updatedAt: string | null;
   /** Who made the last change: their account's name of today, else the commit's author */
