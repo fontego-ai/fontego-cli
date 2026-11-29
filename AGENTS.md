@@ -109,9 +109,10 @@ and scripts explore workspaces and keep a local folder in sync. The server and t
   repository takes nothing into it). It stays on the server, kept in `state.skipped` with its rule (`down.ignored`);
   `fontego status` names it with the rule, `check-ignore` says it stays there, and it comes down once the rules no
   longer ignore it. A clone takes the workspace's `.fontegoignore` files first, from the top down, so what they ignore
-  never comes. A file this copy already has keeps syncing both ways whatever a rule says, and `fontego status` says
-  so, with the `fontego rm` that takes it out (the copy stays where the rules ignore it). Three levels: built-in (`.git`, `.fontego`, system and editor
-  junk; keep it short), per machine (`.fontego/ignore`, never synced), and shared (`.fontegoignore` files at the top
+  never comes. A file this copy already has keeps syncing both ways whatever a rule says, and `fontego status` says so,
+  with the `fontego rm` that takes it out (the copy stays where the rules ignore it): one for them all, in one commit,
+  at the commit the copy last synced at (`--rev`). Three levels: built-in (`.git`, `.fontego`, system and editor junk;
+  keep it short), per machine (`.fontego/ignore`, never synced), and shared (`.fontegoignore` files at the top
   or in any folder, which sync and travel with templates; a deeper one wins). The machine's rules come last and win
   over every shared one, so a `!secret.env` any editor writes can't send up what this machine keeps to itself. Full
   `.gitignore` syntax through the
