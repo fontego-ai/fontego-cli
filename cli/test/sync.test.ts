@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { blobHash } from "@fontego/core";
@@ -7,7 +7,7 @@ import { startTestServer, tempDir, type TestServer } from "./server.ts";
 import { Client, ClientError } from "../src/client.ts";
 import { localStatus, SyncEngine } from "../src/sync/engine.ts";
 import { incomplete } from "../src/output.ts";
-import { isConflictCopy } from "../src/sync/local.ts";
+import { isConflictCopy, RACY_MS } from "../src/sync/local.ts";
 import { loadState, newState, saveState } from "../src/sync/state.ts";
 import { acquireLock, LockedError, removeIfHeldBy, Watcher } from "../src/sync/watch.ts";
 
@@ -646,6 +646,30 @@ describe("an edit saved while sync is busy is never lost", () => {
     expect(await onServer("z-gone.md")).toBe("kept by Bea\n");
   });
 
+  test("saved again in the same tick, with the same size: it still goes up (2026-11-29)", async () => {
+    // A file system stamps mtimes with a coarse clock (FAT's ticks every two seconds): an edit in the same tick as sync
+    // read or wrote the file keeps its mtime. A whole second, which utimes sets exactly, plays that tick; one not yet
+    // passed, so this machine's speed doesn't matter.
+    const { A, B, onServer } = await pair();
+    const tick = Math.ceil(Date.now() / 1000) + 1;
+    const stamp = (at: number) => utimesSync(join(B.root, "doc.md"), at, at);
+    write(A, "doc.md", TEXT.replace("two", "2by"));
+    await A.sync();
+    await B.sync();
+    // What sync just wrote isn't trusted by its mtime yet
+    expect(B.state.files["doc.md"]!.mtimeMs).toBe(-1);
+    stamp(tick);
+    await B.sync(); // read in that tick
+    write(B, "doc.md", TEXT.replace("two", "2be"));
+    stamp(tick); // saved again in it, the same size
+    await B.sync();
+    expect(await onServer("doc.md")).toBe(TEXT.replace("two", "2be"));
+    // Once its mtime is old enough, it is trusted and kept, and the hash reused as before.
+    stamp((Date.now() - RACY_MS - 1000) / 1000);
+    await B.sync();
+    expect(B.state.files["doc.md"]!.mtimeMs).toBe(statSync(join(B.root, "doc.md")).mtimeMs);
+  });
+
   test("saved while a conflict is being resolved: the conflict copy has it", async () => {
     const { A, B, client, onServer } = await pair();
     write(A, "doc.md", TEXT.replace("three", "three by Ana"));
@@ -897,7 +921,6 @@ describe("what a copy ignores doesn't come down to it either", () => {
   test("what a copy has keeps syncing both ways when a rule comes to match it", async () => {
     rules(B, "build/\n");
     await A.sync();
-    // Not the size of what just came down, which a scan in the same instant would take for the same file
     write(A, "build/out.txt", "built again by Ana\n");
     await A.sync();
     const r = await B.sync();

@@ -83,6 +83,15 @@ async function readTarget(full: string, path: string): Promise<Uint8Array> {
   return new TextEncoder().encode(toPosix(target));
 }
 
+/**
+ * How long a file's mtime can't be trusted yet ("racy", as Git calls it). File systems stamp mtimes with a coarse clock
+ * (a few milliseconds on ext4, two seconds on FAT), so a file saved again in the same tick as it was read, or written
+ * by sync, keeps its mtime, and with the same size would look unchanged until it changed again. Such an entry keeps
+ * no mtime (-1), so the next scan reads the file again, until its mtime is older than this.
+ */
+export const RACY_MS = 2000;
+const settled = (mtimeMs: number) => (Date.now() - mtimeMs >= RACY_MS ? mtimeMs : -1);
+
 export async function readEntry(root: string, path: string, cached?: LocalEntry): Promise<LocalEntry | null> {
   const full = join(root, path);
   let st;
@@ -100,7 +109,7 @@ export async function readEntry(root: string, path: string, cached?: LocalEntry)
   const mode = st.mode & 0o111 ? "100755" : "100644";
   if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs && cached.mode === mode) return cached;
   const bytes = await readPlain(full, path);
-  return { hash: blobHash(bytes), mode, size: st.size, mtimeMs: st.mtimeMs };
+  return { hash: blobHash(bytes), mode, size: st.size, mtimeMs: settled(st.mtimeMs) };
 }
 
 /** The bytes to send for a file the scan saw as `mode`; SwappedError if it became something else since. */
@@ -169,7 +178,8 @@ async function holdsUntracked(root: string, dir: string, tracked: Record<string,
 }
 
 /**
- * Walks the folder and returns every file to sync with its hash, reusing a known hash when size and mtime match.
+ * Walks the folder and returns every file to sync with its hash, reusing a known hash when size and mtime match (an
+ * mtime too recent to trust is never kept: RACY_MS).
  * `tracked` is what the workspace already has here (the sync state): those files are read even when the ignore rules
  * match them, also inside an ignored folder, because an ignore rule only keeps new files back (ignore.ts).
  */

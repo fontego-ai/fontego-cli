@@ -1,13 +1,14 @@
-import { localDateTime, localTime } from "@fontego/core";
+import { localDateTime, localTime, MAX_DELETE_PATHS } from "@fontego/core";
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname, relative, resolve, sep } from "node:path";
 import { UsageError, type UsageArg } from "../args.ts";
+import { quote } from "../ask.ts";
 import { ClientError } from "../client.ts";
 import { KEYCHAIN_UNAVAILABLE } from "../config.ts";
 import type { Connection } from "../connect.ts";
 import { localStatus, ruleText, SyncEngine, whatItTakes, type SyncReport } from "../sync/engine.ts";
-import { loadIgnoreRules } from "../sync/ignore.ts";
+import { loadIgnoreRules, type IgnoreMatch } from "../sync/ignore.ts";
 import { isConflictCopy, own, scan } from "../sync/local.ts";
 import { findRoot, loadState, newState, saveState, statePath, type IgnoreRule } from "../sync/state.ts";
 import { acquireLock, Watcher } from "../sync/watch.ts";
@@ -54,6 +55,23 @@ export function leftOnServerLines(left: Array<{ path: string; rule: IgnoreRule |
 
 /** How to keep a file in the folder for good without sync sending it, said once under what the server refused. */
 export const KEEP_IT_HERE = "To keep a file here without sending it, list it in .fontegoignore (every copy) or .fontego/ignore (only this one).";
+
+/**
+ * What status says of the files this copy has that the rules here match, which keep syncing: each with its rule, and the
+ * fontego rm that takes them out of the workspace (the copies here stay). Several go in one commit, each as it was at
+ * the commit this copy last synced at (--rev; at most MAX_DELETE_PATHS to an rm); one alone, or any without that
+ * commit, by its hash.
+ */
+function takeOutNotes(workspace: string, head: string | null, files: Array<{ path: string; hash: string | null } & IgnoreMatch>): string[] {
+  const rm = (paths: string[], version: string) => `fontego rm ${quote(workspace)} ${paths.map(quote).join(" ")} ${version}`;
+  const matches = (t: (typeof files)[number]) => `note: ${t.path} matches ${ruleText(t)} but is in the workspace, so it keeps syncing.`;
+  if (files.length === 1 || !head) {
+    return files.map((t) => `${matches(t)} To take it out of the workspace (the copy here stays): ${rm([t.path], `--base ${t.hash}`)}`);
+  }
+  const commands = [];
+  for (let i = 0; i < files.length; i += MAX_DELETE_PATHS) commands.push(rm(files.slice(i, i + MAX_DELETE_PATHS).map((t) => t.path), `--rev ${head}`));
+  return [...files.map(matches), `To take them out of the workspace (the copies here stay), in one commit${commands.length > 1 ? ` per ${MAX_DELETE_PATHS}` : ""}:`, ...commands.map((c) => `  ${c}`)];
+}
 
 function describeSyncIssues(r: SyncReport): string[] {
   const lines: string[] = [];
@@ -219,10 +237,7 @@ export const folderCommands: Builtin[] = [
           ...leftOnServerLines(st.leftOnServer, "on server ", !!rc.parsed.flags.ignored),
           ...(rc.parsed.flags.ignored ? st.ignored.map((p) => `ignored   ${p}`) : []),
         ];
-        const notes = trackedIgnored.map(
-          (t) =>
-            `note: ${t.path} matches ${ruleText(t)} but is in the workspace, so it keeps syncing. To take it out of the workspace (the copy here stays): fontego rm ${state.workspace} ${t.path} --base ${t.hash}`,
-        );
+        const notes = takeOutNotes(state.workspace, state.head, trackedIgnored);
         const rulesNotRead = st.rulesNotRead.map((p) => `note: ${p.source}: ${p.reason}.`);
         // Only under what the server refused (it has a code), as sync says it
         const refused = Object.values(st.skipped).some((k) => !k.down && k.code) ? [KEEP_IT_HERE] : [];

@@ -641,7 +641,12 @@ export class SyncEngine {
       if (unsent.has(path)) continue; // a link that can't go up as it is: neither sent nor deleted
       const l = local.get(path);
       const s = own(this.state.files, path);
-      if (same(l, s)) continue;
+      if (same(l, s)) {
+        // Unchanged: keep what the scan read now, so a mtime too recent to trust before is trusted once it settles,
+        // and the file isn't read again every round (RACY_MS).
+        if (l && l.mtimeMs !== s!.mtimeMs) this.state.files[path] = l;
+        continue;
+      }
       // Refused before with this same content: it waits until its retryAt (the rules may have changed by then), unless
       // the refusal depended on who sent it and someone else sends it now.
       const skip = own(this.state.skipped, path);

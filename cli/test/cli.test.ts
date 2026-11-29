@@ -230,6 +230,32 @@ describe("fontego CLI", () => {
     rmSync(parent, { recursive: true, force: true });
   });
 
+  test("several files here that the rules now match: status gives one rm for them all, in one commit (2026-11-29)", async () => {
+    await s.call(s.adminToken, "POST", "/v1/workspaces", { slug: "strays" });
+    await s.call(s.adminToken, "PUT", "/v1/workspaces/strays/members/ana@example.org", { role: "editor" });
+    for (const path of ["work 1/a.md", "work 1/b.md", "keep.md"]) await s.call(ana.token, "PUT", `/v1/workspaces/strays/files/${path}`, { content: `${path}\n` });
+    const parent = tempDir("fontego-cli-strays-");
+    const dir = `${parent}/strays`;
+    expect((await fontego(["clone", "strays", dir])).code).toBe(0);
+    await Bun.write(`${dir}/.fontego/ignore`, "work */\n");
+    const head = JSON.parse((await fontego(["status", dir, "--json"])).out).head as string;
+    const st = (await fontego(["status", dir])).out;
+    expect(st).toContain("note: work 1/a.md matches .fontego/ignore:1 (work */), through the folder work 1/ but is in the workspace, so it keeps syncing.\n");
+    // The path with a space comes quoted, so the line can be run as it is.
+    const line = `fontego rm strays 'work 1/a.md' 'work 1/b.md' --rev ${head}`;
+    expect(st).toContain(`To take them out of the workspace (the copies here stay), in one commit:\n  ${line}\n`);
+    const commits = async () => JSON.parse((await fontego(["log", "strays", "--json"])).out).commits.length as number;
+    const before = await commits();
+    expect((await fontego(["rm", "strays", "work 1/a.md", "work 1/b.md", "--rev", head])).code).toBe(0);
+    expect(await commits()).toBe(before + 1);
+    expect((await fontego(["sync", dir])).code).toBe(0);
+    // Out of the workspace, and still here, where the rules keep them.
+    expect(await Bun.file(`${dir}/work 1/a.md`).text()).toBe("work 1/a.md\n");
+    expect(JSON.parse((await fontego(["status", dir, "--json"])).out).trackedIgnored).toEqual([]);
+    expect((await s.call(ana.token, "GET", "/v1/workspaces/strays/files/work%201/a.md")).status).toBe(404);
+    rmSync(parent, { recursive: true, force: true });
+  });
+
   test("link sends up a folder that already exists, and keeps both on a clash", async () => {
     await s.call(s.adminToken, "POST", "/v1/workspaces", { slug: "fresh" });
     await s.call(s.adminToken, "PUT", "/v1/workspaces/fresh/members/ana@example.org", { role: "editor" });

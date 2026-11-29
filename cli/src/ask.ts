@@ -51,7 +51,8 @@ async function usageWithValues<A extends UsageArg>(u: Usage, missing: A[], parse
   return [usageLine(u), ...known].join(" ");
 }
 
-const quote = (s: string) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`);
+/** A word as a shell takes it back, quoted only when it has to be. */
+export const quote = (s: string) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`);
 
 /** The command as it could be typed: its words, its arguments and the flags given. Secrets and stdin never. */
 export function commandLine(u: Usage, parsed: Parsed, instance?: string): string {
