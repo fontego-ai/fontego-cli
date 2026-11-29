@@ -168,6 +168,9 @@ per-workspace access.
   and their agent if one did it) and in which files; without \`--workspace\`, in every workspace you can read. Pages go
   on with \`--cursor\` and the \`next\` of the answer. \`fontego ls WORKSPACE --last\` says when each file or folder
   last changed. Look before reworking something someone just changed.
+- \`fontego search WORKSPACE TEXT --json\` gives each line that has the text, case ignored (\`--path FOLDER\` for
+  one folder); \`"complete": false\` means there is more than the answer holds. To count, add \`--files\`: each file
+  that has it and how many of its lines do, and in \`total\` how many files and lines in all, past the limit too.
 
 ## Work on a synced folder
 

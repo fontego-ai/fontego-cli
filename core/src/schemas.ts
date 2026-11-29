@@ -390,7 +390,8 @@ export const ActivityQuery = z.object({
 });
 export type ActivityRequest = z.input<typeof ActivityQuery>;
 export const SyncQuery = z.object({ since: Opt });
-export const SearchQuery = z.object({ q: z.string(), path: Opt, limit: Opt });
+/** Finding text: each line that has it, or with files=1 each file that has it and how many of its lines do. */
+export const SearchQuery = z.object({ q: z.string(), path: Opt, limit: Opt, files: Opt });
 
 // --- Live: who is in each workspace now ---
 
