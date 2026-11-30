@@ -39,13 +39,14 @@ function freePort(): number {
   return port;
 }
 
-export async function startTestServer(): Promise<TestServer> {
+/** `env` adds FONTEGO_* variables to the server's own (FONTEGO_EXTENSIONS_DIR...). */
+export async function startTestServer(opts: { env?: Record<string, string> } = {}): Promise<TestServer> {
   if (!existsSync(SERVER_MAIN)) {
     throw new Error(`The CLI tests need fontego-server: clone fontego-app next to this repo or set FONTEGO_APP_DIR (looked in ${APP_DIR}).`);
   }
   const dir = tempDir("fontego-cli-server-");
   const port = freePort();
-  const env = { ...process.env, FONTEGO_DATA_DIR: dir, FONTEGO_HOST: "127.0.0.1", FONTEGO_PORT: String(port) };
+  const env = { ...process.env, ...opts.env, FONTEGO_DATA_DIR: dir, FONTEGO_HOST: "127.0.0.1", FONTEGO_PORT: String(port) };
 
   /** Runs one fontego-server admin command and returns its --json output. */
   const admin = (args: string[]): any => {

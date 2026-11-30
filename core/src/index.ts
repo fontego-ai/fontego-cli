@@ -7,6 +7,7 @@ export * from "./preferences.ts";
 export * from "./icons.ts";
 export * from "./tags.ts";
 export * from "./instructions.ts";
+export * from "./extensions.ts";
 export * from "./types.ts";
 export * from "./hash.ts";
 export * from "./commands.ts";

@@ -1,5 +1,6 @@
 // Types of the HTTP API (version 1): what the server answers. What requests carry is in schemas.ts.
 
+import type { ExtensionViewPlace } from "./extensions.ts";
 import type { WorkspaceIcon } from "./icons.ts";
 import type { PreferenceKey, Preferences } from "./preferences.ts";
 import { ROLES, type Role } from "./schemas.ts";
@@ -600,6 +601,34 @@ export interface TemplateInfo {
 /** The templates a new workspace can start from (GET /templates). */
 export interface TemplatesResponse {
   templates: TemplateInfo[];
+}
+
+/** A view an extension adds: a page the web app shows in a sandboxed frame. */
+export interface ExtensionView {
+  id: string;
+  /** What the web app's switch calls it: "Map" */
+  name: string;
+  /** Where it shows: "files", one more way to see a workspace's files (beside Grid and Tree) */
+  where: ExtensionViewPlace;
+  /** Its page, on this server: "/x/<extension>/<page>" */
+  url: string;
+}
+
+/** An extension installed with this server (its config's extensionsDir), and the views it adds. */
+export interface ExtensionInfo {
+  id: string;
+  name: string;
+  version: string;
+  description: string | null;
+  /** Empty when it has a problem: nothing of it is offered until it is fixed */
+  views: ExtensionView[];
+  /** What is wrong with its fontego-extension.json, when something is */
+  problem?: string;
+}
+
+/** The extensions installed with this server (GET /extensions). */
+export interface ExtensionsResponse {
+  extensions: ExtensionInfo[];
 }
 
 /** The icons a workspace can have here (GET /workspace-icons), in the order they are offered. */

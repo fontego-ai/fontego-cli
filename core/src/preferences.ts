@@ -3,14 +3,20 @@
 // shared by the server, the web app and the CLI. It is never a place to keep anything else.
 
 import { z } from "zod";
+import { EXTENSION_VIEW_KEY } from "./extensions.ts";
 import { WORKSPACE_SLUG } from "./schemas.ts";
 
 /** How many workspaces someone can pin. */
 export const MAX_PINNED = 50;
 
-/** How a workspace's files show in the web app: a grid of folders to go in and out of, or the tree of an IDE. */
+/**
+ * How a workspace's files show in the web app: a grid of folders to go in and out of, the tree of an IDE, or a view
+ * an extension installed with the server adds (`<extension>.<view>`, extensions.ts). Which extensions there are is the
+ * server's, and changes: a view that isn't installed (any more) shows as the grid.
+ */
 export const FILES_VIEWS = ["grid", "tree"] as const;
-export type FilesView = (typeof FILES_VIEWS)[number];
+export type FilesView = (typeof FILES_VIEWS)[number] | `${string}.${string}`;
+const FILES_VIEW_PROBLEM = "is grid, tree or an extension's view (EXTENSION.VIEW)";
 
 interface PreferenceDef<S extends z.ZodType> {
   description: string;
@@ -29,9 +35,12 @@ export const PREFERENCES = {
     default: [],
   }),
   filesView: define({
-    description: "How a workspace's files show in the web app: grid (folders to go in and out of) or tree",
-    schema: z.enum(FILES_VIEWS, "is grid or tree"),
-    default: "grid",
+    description:
+      "How a workspace's files show in the web app: grid (folders to go in and out of), tree, or an extension's view as EXTENSION.VIEW (fontego extensions)",
+    schema: z
+      .string(FILES_VIEW_PROBLEM)
+      .refine((v): v is FilesView => (FILES_VIEWS as readonly string[]).includes(v) || EXTENSION_VIEW_KEY.test(v), FILES_VIEW_PROBLEM),
+    default: "grid" as FilesView,
   }),
 };
 
