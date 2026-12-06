@@ -174,6 +174,7 @@ export function checkCommand(spec: CommandSpec, builtins: Iterable<string>): str
   for (const f of flags) if (f.value !== undefined && !ARG_NAME.test(f.value)) out.push(`${at}: --${f.name} ${f.value} isn't a plain value name`);
   const said = [spec.summary, spec.group, ...args.map((a) => a.description), ...flags.map((f) => f.description)];
   if (said.some((t) => t !== undefined && (typeof t !== "string" || !ONE_LINE.test(t)))) out.push(`${at}: its summary, group and descriptions must be one line each`);
+  if (spec.beta !== undefined && (typeof spec.beta !== "string" || !/^[a-z][a-z0-9-]{0,39}$/.test(spec.beta))) out.push(`${at}: beta names a part in beta, in plain lowercase words`);
   for (const a of args) if (a.secret && !a.optional) out.push(`${at}: ${a.name} is a secret, so it must be optional (left out, it is asked for)`);
   if (args.some((a) => a.secret || a.stdin) && spec.aliases?.length) out.push(`${at}: it may read stdin, so it can't have other names`);
   for (const a of args) if (a.stdin && !a.optional) out.push(`${at}: ${a.name} comes from stdin when left out, so it must be optional`);

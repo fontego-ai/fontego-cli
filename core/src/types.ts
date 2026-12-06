@@ -449,7 +449,8 @@ export type SettingValue = string | number | boolean | string[];
  */
 export interface SettingEntry {
   key: string;
-  group: "general" | "mail" | "sessions" | "workspaces";
+  /** "beta": the switches and settings of the parts in beta (core's BETA_FEATURES), off until an admin turns them on */
+  group: "general" | "mail" | "sessions" | "workspaces" | "beta";
   /** A list is of text, such as path patterns */
   type: "string" | "number" | "boolean" | "list";
   description: string;
@@ -626,9 +627,16 @@ export interface ExtensionInfo {
   problem?: string;
 }
 
-/** The extensions installed with this server (GET /extensions). */
+/**
+ * The extensions installed with this server (GET /extensions). Extensions are in beta: off until a server admin turns
+ * them on (the setting extensions.enabled), and while off none is offered, so the list is empty.
+ */
 export interface ExtensionsResponse {
+  /** Whether this server offers its extensions */
+  enabled: boolean;
   extensions: ExtensionInfo[];
+  /** While off: what says so and how to turn them on, for people */
+  off?: string;
 }
 
 /** The icons a workspace can have here (GET /workspace-icons), in the order they are offered. */

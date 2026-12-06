@@ -1,7 +1,7 @@
 // Help, built from the commands themselves: the built-in ones and those the signed-in server declares. Nothing here
 // lists commands by hand, so help can't fall behind.
 
-import type { CommandFlag, CommandSpec } from "@fontego/core";
+import { withBetaMark, type CommandFlag, type CommandSpec } from "@fontego/core";
 import { usageLine, type Usage } from "./args.ts";
 import type { CachedCommands } from "./declared.ts";
 
@@ -23,11 +23,14 @@ function grouped<T extends Usage>(items: T[], order: string[] = []): Array<[stri
   return [...groups].filter(([, list]) => list.length > 0);
 }
 
+/** What help says a command does: its summary, marked "(beta)" when it belongs to a part in beta. */
+export const summaryOf = (u: Usage | CommandSpec): string => (u.beta ? withBetaMark(u.summary) : u.summary);
+
 /** One line per command, summaries in one column across every group; a long usage gets a line of its own. */
 function lines(items: Usage[], width: number): string[] {
   return items.map((it) => {
     const u = usageLine(it);
-    return u.length + 2 > width ? `  ${u}\n  ${"".padEnd(width)}${it.summary}` : `  ${u.padEnd(width)}${it.summary}`;
+    return u.length + 2 > width ? `  ${u}\n  ${"".padEnd(width)}${summaryOf(it)}` : `  ${u.padEnd(width)}${summaryOf(it)}`;
   });
 }
 
@@ -92,7 +95,7 @@ export function commandHelp(words: string[], builtins: Usage[], cache: CachedCom
 
 /** Everything about one command: usage, arguments, options and the call it makes. */
 export function describe(u: Usage | CommandSpec): string {
-  const out = [usageLine(u), "", u.summary];
+  const out = [usageLine(u), "", summaryOf(u)];
   if (u.aliases?.length) out.push(`Also: ${u.aliases.map((a) => `fontego ${a}`).join(", ")}`);
   const args = u.args ?? [];
   if (args.length) {
@@ -248,7 +251,7 @@ const cell = (text: string) => {
   return one.length > 200 ? `${one.slice(0, 199)}…` : one;
 };
 
-const row = (u: Usage) => `| \`${usageLine(u)}\` | ${cell(u.summary)} |`;
+const row = (u: Usage) => `| \`${usageLine(u)}\` | ${cell(summaryOf(u))} |`;
 
 export function agentHelp(builtins: Usage[], cache: CachedCommands | null, stale: boolean, where: Where = { alias: null, others: [] }): string {
   const out = [AGENT_INTRO, "## Commands", "", "| Command | What it does |", "|---|---|", ...builtins.map(row)];

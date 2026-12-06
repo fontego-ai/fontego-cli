@@ -6,6 +6,7 @@
 // CLI knows when its copy is stale. Commands that work with this machine or a folder (login, sync, watch...) are
 // written in the CLI itself; the server only lists the ones it expects ("builtins").
 
+import type { BetaFeature } from "./beta.ts";
 import { checkTemplate, templateVars } from "./template.ts";
 
 /** Where a value goes in the request: a path parameter, a query parameter or a field of the JSON body. */
@@ -180,6 +181,11 @@ export interface CommandDecl {
   group: string;
   /** Only server admins can run it; help hides it from everyone else */
   admin?: boolean;
+  /**
+   * The part in beta it belongs to (core's BETA_FEATURES): help and the MCP's tools mark it "(beta)". A client takes
+   * any name here as beta, also one of a newer server it doesn't know
+   */
+  beta?: BetaFeature;
   args?: CommandArg[];
   flags?: CommandFlag[];
   output: CommandOutput;
