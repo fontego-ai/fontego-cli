@@ -31,7 +31,7 @@ import {
   type LocalEntry,
   type Unreadable,
 } from "./local.ts";
-import { saveState, type IgnoreRule, type Sender, type Skipped, type SyncState } from "./state.ts";
+import { CopyGoneError, saveState, statePath, type IgnoreRule, type Sender, type Skipped, type SyncState } from "./state.ts";
 
 export interface SyncReport {
   head: string | null;
@@ -67,8 +67,13 @@ export interface SyncReport {
   /** Symlinks here that could point outside the folder: not sent (nor their target), and not taken for deleted */
   unsentLinks: Array<{ path: string; reason: string }>;
   /**
+   * Files deleted here whose deletion this round held back, because too many went at once (heldDeletions): they stay in
+   * the workspace until the person chooses, `fontego sync --allow-deletes` or `--restore`. They make a round incomplete.
+   */
+  held: string[];
+  /**
    * Local changes not sent in this round: with read-only access (readOnly), or because the round gave up (the server
-   * kept refusing without saying which file). The next round tries them again.
+   * kept refusing without saying which file). The next round tries them again. Held deletions don't count here.
    */
   pending: number;
   readOnly: boolean;
@@ -211,6 +216,8 @@ export const roleDelay = (tries: number) => Math.min(60_000 * 2 ** (tries - 1), 
 export interface EngineOptions {
   /** Most JSON in one change set (BATCH_BYTES) */
   batchBytes?: number;
+  /** Send every deletion, also those heldDeletions holds back (`fontego sync --allow-deletes`) */
+  allowDeletes?: boolean;
   /** The clock, for tests */
   now?: () => number;
 }
@@ -234,7 +241,24 @@ interface Outgoing {
 }
 
 function emptyReport(): SyncReport {
-  return { head: null, pulled: [], pushed: [], conflicts: [], skipped: [], setAside: [], leftOnServer: [], invalid: [], unreadable: [], unsentLinks: [], pending: 0, readOnly: false };
+  return { head: null, pulled: [], pushed: [], conflicts: [], skipped: [], setAside: [], leftOnServer: [], invalid: [], unreadable: [], unsentLinks: [], held: [], pending: 0, readOnly: false };
+}
+
+/** A round holds deletions back when at least this many files would go at once, and at least half of the copy. */
+export const HOLD_DELETES_MIN = 5;
+
+/**
+ * Of the files deleted here, the ones whose deletion a round holds back: all of them when at least HOLD_DELETES_MIN, and
+ * at least half of the files this copy has (`tracked`), would go at once. That looks more like a copy that lost its
+ * files (a folder emptied by mistake, a disk that isn't there, a tool that cleaned up, an agent that ran git clean)
+ * than like a person deleting, so the workspace keeps them until the person says which. A file whose content is here
+ * under a new name (`newHere`: the hashes of the files this copy didn't have) was moved, not lost, and doesn't count.
+ * None otherwise.
+ */
+export function heldDeletions(deleted: Array<{ path: string; hash: string }>, newHere: Iterable<string>, tracked: number): string[] {
+  const moved = new Set(newHere);
+  const lost = deleted.filter((d) => !moved.has(d.hash));
+  return lost.length >= HOLD_DELETES_MIN && lost.length * 2 >= tracked ? lost.map((d) => d.path) : [];
 }
 
 export class SyncEngine {
@@ -242,6 +266,7 @@ export class SyncEngine {
   private again = false;
 
   private readonly batchBytes: number;
+  private readonly allowDeletes: boolean;
   private readonly now: () => number;
   /** When a copy that can only read asks for its role again, and how many times it asked in vain */
   private roleCheckAt = 0;
@@ -265,7 +290,43 @@ export class SyncEngine {
     opts: EngineOptions = {},
   ) {
     this.batchBytes = opts.batchBytes ?? BATCH_BYTES;
+    this.allowDeletes = opts.allowDeletes ?? false;
     this.now = opts.now ?? Date.now;
+  }
+
+  /**
+   * Throws CopyGoneError unless the folder still is the synced copy this engine works on, with its state file: one
+   * removed meanwhile would scan as empty, and every file in it would look deleted. Looked at before a round, after
+   * each scan that decides what goes up, and before each change set and each save.
+   */
+  private async ensureCopy() {
+    try {
+      if ((await lstat(statePath(this.root))).isFile()) return;
+    } catch (e) {
+      if (!absent(e)) throw e;
+    }
+    throw new CopyGoneError(this.root, this.state.workspace);
+  }
+
+  /** Saves the state, if the folder still is this copy (ensureCopy): a removed folder isn't made again. */
+  private async save() {
+    await this.ensureCopy();
+    await saveState(this.root, this.state);
+  }
+
+  /**
+   * `fontego sync --restore`: brings back the files deleted here that the workspace still has. This copy forgets them
+   * and the next round lists the whole workspace (head null), so they come down as files it doesn't have; edits here
+   * stay as they are, and go up. Says which paths it forgot.
+   */
+  async restoreDeleted(): Promise<string[]> {
+    await this.ensureCopy();
+    const { deleted } = await localStatus(this.root, this.state);
+    if (!deleted.length) return [];
+    for (const path of deleted) delete this.state.files[path];
+    this.state.head = null;
+    await this.save();
+    return deleted;
   }
 
   /**
@@ -363,6 +424,7 @@ export class SyncEngine {
   }
 
   private async round(): Promise<SyncReport> {
+    await this.ensureCopy();
     const report = emptyReport();
     this.roundRole = undefined;
     this.mayAskSender = this.now() >= this.senderCheckAt;
@@ -383,7 +445,7 @@ export class SyncEngine {
     settle(report, this.state.skipped);
     report.head = this.state.head;
     report.readOnly = !!this.state.readOnly;
-    await saveState(this.root, this.state);
+    await this.save();
     return report;
   }
 
@@ -625,6 +687,8 @@ export class SyncEngine {
    */
   private async push(report: SyncReport): Promise<"done" | "retry"> {
     const scanned = await scan(this.root, await loadIgnoreRules(this.root), this.state.files);
+    // A folder removed while the scan ran reads as one whose files were all deleted: stop before sending any.
+    await this.ensureCopy();
     report.invalid = scanned.invalid;
     report.unreadable = scanned.unreadable;
     report.unsentLinks = scanned.unsentLinks;
@@ -634,7 +698,7 @@ export class SyncEngine {
     // A file set aside that is no longer anything to send is forgotten: status and sync would name it for ever.
     for (const [path, k] of Object.entries(this.state.skipped)) if (!stillAside(path, k, scanned, this.state.files)) delete this.state.skipped[path];
 
-    const todo: Outgoing[] = [];
+    let todo: Outgoing[] = [];
     const paths = new Set([...local.keys(), ...Object.keys(this.state.files)]);
     for (const path of [...paths].sort()) {
       if (insideUnreadable(scanned.unreadable, path)) continue; // unknown here: neither sent nor deleted
@@ -652,6 +716,16 @@ export class SyncEngine {
       const skip = own(this.state.skipped, path);
       if (skip && skip.hash === (l?.hash ?? "deleted") && skip.retryAt && Date.parse(skip.retryAt) > this.now() && !(await this.sentByAnother(skip))) continue;
       if (l || s) todo.push({ path, local: l, base: s });
+    }
+    // Too many files gone here at once: their deletion waits until the person chooses (heldDeletions).
+    if (!this.allowDeletes) {
+      report.held = heldDeletions(
+        todo.flatMap((t) => (!t.local && t.base ? [{ path: t.path, hash: t.base.hash }] : [])),
+        todo.flatMap((t) => (t.local && !t.base ? [t.local.hash] : [])),
+        Object.keys(this.state.files).length,
+      );
+      const held = new Set(report.held);
+      if (held.size) todo = todo.filter((t) => !held.has(t.path));
     }
     report.pending = todo.length;
     if (todo.length === 0) return "done";
@@ -680,11 +754,12 @@ export class SyncEngine {
         bytes += next.size;
       }
       if (!batch.length) break;
+      await this.ensureCopy();
       const outcome = await this.send(report, batch, local);
       if (outcome !== "sent") return outcome;
       report.pending = todo.length - i + (carry ? 1 : 0);
       // What the server confirmed stays confirmed, even if a later batch fails or the process is stopped.
-      await saveState(this.root, this.state);
+      await this.save();
     }
     report.pending = 0;
     return "done";
@@ -848,6 +923,11 @@ export async function localStatus(root: string, state: SyncState) {
   for (const path of Object.keys(state.files)) {
     if (!scanned.files.has(path) && !insideUnreadable(scanned.unreadable, path) && !unsent.has(path)) deleted.push(path);
   }
+  const held = heldDeletions(
+    deleted.map((path) => ({ path, hash: own(state.files, path)!.hash })),
+    added.map((path) => scanned.files.get(path)!.hash),
+    Object.keys(state.files).length,
+  );
   // What is still set aside: a refused file deleted or ignored since, which the next sync forgets, isn't named. What the
   // rules here leave on the server goes apart, with the rule that does it now: none, once they don't (it comes down
   // at the next sync).
@@ -867,6 +947,8 @@ export async function localStatus(root: string, state: SyncState) {
     added: added.sort(),
     modified: modified.sort(),
     deleted: deleted.sort(),
+    /** Of those deleted, the ones a sync holds back because too many went at once (heldDeletions) */
+    held: held.sort(),
     invalid: scanned.invalid,
     /** Folders and files that couldn't be read: nothing under them counts as deleted */
     unreadable: scanned.unreadable,

@@ -79,10 +79,14 @@ afterEach(() => {
   }
 });
 
+/** A copy as clone leaves it before its first round: a folder with its state, which the engine needs to work on it. */
 function copy(server: FakeServer) {
   const root = tempDir("fontego-failures-");
   dirs.push(root);
-  return new SyncEngine(root, server.client(), newState("http://localhost", "ws", "Ana"));
+  const state = newState("http://localhost", "ws", "Ana");
+  mkdirSync(join(root, ".fontego"));
+  writeFileSync(join(root, ".fontego/state.json"), JSON.stringify(state));
+  return new SyncEngine(root, server.client(), state);
 }
 
 const sentPaths = (server: FakeServer) => server.sent.flatMap((cs) => cs.ops.map((o) => (o.op === "move" ? o.to : o.path)));

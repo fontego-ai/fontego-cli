@@ -1,14 +1,14 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { blobHash } from "@fontego/core";
 import { startTestServer, tempDir, type TestServer } from "./server.ts";
 import { Client, ClientError } from "../src/client.ts";
-import { localStatus, SyncEngine } from "../src/sync/engine.ts";
+import { HOLD_DELETES_MIN, heldDeletions, localStatus, SyncEngine } from "../src/sync/engine.ts";
 import { incomplete } from "../src/output.ts";
 import { isConflictCopy, RACY_MS } from "../src/sync/local.ts";
-import { loadState, newState, saveState } from "../src/sync/state.ts";
+import { CopyGoneError, loadState, newState, saveState } from "../src/sync/state.ts";
 import { acquireLock, LockedError, removeIfHeldBy, Watcher } from "../src/sync/watch.ts";
 
 let s: TestServer;
@@ -1121,3 +1121,123 @@ describe("a symlink here that could point outside the folder", () => {
 
 /** A round that went through: nothing refused, nothing waiting. */
 const incompleteFree = (r: { skipped: unknown[]; pending: number; unreadable: unknown[] }) => !r.skipped.length && !r.pending && !r.unreadable.length;
+
+describe("a copy that lost its files never empties the workspace", () => {
+  /** A workspace of `n` files (f/0.md…) where Ana is an editor, and her synced copy of it. */
+  async function seeded(slug: string, n: number) {
+    await s.call(s.adminToken, "POST", "/v1/workspaces", { slug });
+    await s.call(s.adminToken, "PUT", `/v1/workspaces/${slug}/members/ana@example.org`, { role: "editor" });
+    const ops = Array.from({ length: n }, (_, i) => ({ op: "put", path: `f/${i}.md`, content: `file ${i}\n`, baseHash: null }));
+    await s.call(ana.token, "POST", `/v1/workspaces/${slug}/changes`, { baseCommit: null, ops });
+    return copy(ana.token, "Ana", slug);
+  }
+  const onServer = async (slug: string) =>
+    ((await s.call(ana.token, "GET", `/v1/workspaces/${slug}/tree?recursive=1`)).data.entries as Array<{ type: string; path: string }>)
+      .filter((e) => e.type === "blob")
+      .map((e) => e.path)
+      .sort();
+  const files = (n: number, from = 0) => Array.from({ length: n }, (_, i) => `f/${from + i}.md`);
+
+  test("the rule: at least HOLD_DELETES_MIN files, and at least half of the copy; a move doesn't count", () => {
+    const d = (n: number) => Array.from({ length: n }, (_, i) => ({ path: `f/${i}.md`, hash: `h${i}` }));
+    expect(HOLD_DELETES_MIN).toBe(5);
+    expect(heldDeletions(d(5), [], 10)).toHaveLength(5);
+    expect(heldDeletions(d(4), [], 4)).toEqual([]); // a small copy emptied: few enough to go
+    expect(heldDeletions(d(5), [], 11)).toEqual([]); // less than half
+    expect(heldDeletions(d(6), ["h0", "h1"], 10)).toEqual([]); // two of them moved: four lost
+    expect(heldDeletions(d(7), ["h0", "h1"], 10)).toEqual(["f/2.md", "f/3.md", "f/4.md", "f/5.md", "f/6.md"]);
+  });
+
+  test("a copy removed while a round runs: it stops, and the folder isn't made again", async () => {
+    const A = await seeded("gone-sync", 3);
+    rmSync(A.root, { recursive: true, force: true });
+    const e = await A.sync().catch((err) => err);
+    expect(e).toBeInstanceOf(CopyGoneError);
+    expect(e.hint).toContain(`fontego clone gone-sync ${A.root}`);
+    expect(existsSync(A.root)).toBe(false);
+    expect(await onServer("gone-sync")).toEqual(files(3));
+  });
+
+  test("a copy whose .fontego is removed: the files stay, and so does the workspace", async () => {
+    const A = await seeded("gone-state", 3);
+    rmSync(join(A.root, ".fontego"), { recursive: true, force: true });
+    unlinkSync(join(A.root, "f/0.md"));
+    expect(await A.sync().catch((err) => err)).toBeInstanceOf(CopyGoneError);
+    expect(existsSync(join(A.root, ".fontego"))).toBe(false);
+    expect(await onServer("gone-state")).toEqual(files(3));
+  });
+
+  test("fontego watch on a copy that is removed stops for good, and deletes nothing in the workspace", async () => {
+    const A = await seeded("gone-watch", 12);
+    const client = new Client(s.url, ana.token);
+    const gone: Error[] = [];
+    const errors: string[] = [];
+    const w = new Watcher(A, client, { debounceMs: 100, safetyMs: 300, onGone: (e) => gone.push(e), onError: (e) => errors.push(e.message) });
+    await w.start();
+    rmSync(A.root, { recursive: true, force: true });
+    const t0 = Date.now();
+    while (!gone.length && Date.now() - t0 < 10_000) await Bun.sleep(50);
+    await w.stop();
+    expect(gone[0]).toBeInstanceOf(CopyGoneError);
+    expect(errors).toEqual([]);
+    await Bun.sleep(700); // two more safety ticks, if it were still running
+    expect(existsSync(A.root)).toBe(false);
+    expect(await onServer("gone-watch")).toEqual(files(12).sort());
+  });
+
+  test("many files deleted at once are held back until the person chooses: restore, or allow the deletes", async () => {
+    const A = await seeded("held", 10);
+    for (const f of files(6)) unlinkSync(join(A.root, f));
+    write(A, "new.md", "written meanwhile\n");
+    const r = await A.sync();
+    expect(r.held).toEqual(files(6));
+    expect(incomplete(r)).toBe(true);
+    expect(r.pending).toBe(0);
+    expect(r.pushed).toEqual([{ path: "new.md", status: "put" }]); // the rest goes as always
+    expect(await onServer("held")).toEqual([...files(10), "new.md"].sort());
+    expect((await localStatus(A.root, A.state)).held).toEqual(files(6));
+    // Held again, round after round, until something changes
+    expect((await A.sync()).held).toEqual(files(6));
+
+    // --restore: they come back here
+    expect(await A.restoreDeleted()).toEqual(files(6));
+    const back = await A.sync();
+    expect(back.held).toEqual([]);
+    expect(back.pulled.map((p) => p.path).sort()).toEqual(files(6));
+    expect(read(A, "f/0.md")).toBe("file 0\n");
+    expect((await localStatus(A.root, A.state)).deleted).toEqual([]);
+
+    // --allow-deletes: they go
+    for (const f of files(6)) unlinkSync(join(A.root, f));
+    expect((await A.sync()).held).toHaveLength(6);
+    const allowed = new SyncEngine(A.root, new Client(s.url, ana.token), await loadState(A.root), { allowDeletes: true });
+    const r2 = await allowed.sync();
+    expect(r2.held).toEqual([]);
+    expect(r2.pushed.filter((p) => p.status === "delete")).toHaveLength(6);
+    expect(await onServer("held")).toEqual([...files(4, 6), "new.md"].sort());
+  });
+
+  test("deletions held back, made on purpose in the workspace (fontego rm): the copy takes them in", async () => {
+    const A = await seeded("held-rm", 6);
+    for (const f of files(6)) unlinkSync(join(A.root, f));
+    expect((await A.sync()).held).toEqual(files(6));
+    const rm = await s.call(ana.token, "DELETE", "/v1/workspaces/held-rm/files", { paths: files(6), rev: A.state.head });
+    expect(rm.status).toBe(201); // a commit made
+    const r = await A.sync();
+    expect(r.held).toEqual([]);
+    expect(incomplete(r)).toBe(false);
+    expect(await onServer("held-rm")).toEqual([]);
+  });
+
+  test("moving files isn't losing them, and a few deletions go as always", async () => {
+    const A = await seeded("moved", 10);
+    mkdirSync(join(A.root, "archive"));
+    for (const f of files(8)) renameSync(join(A.root, f), join(A.root, "archive", f.slice(2)));
+    const r = await A.sync();
+    expect(r.held).toEqual([]);
+    expect(await onServer("moved")).toEqual([...files(8).map((f) => `archive/${f.slice(2)}`), ...files(2, 8)].sort());
+    for (const f of ["archive/0.md", "archive/1.md", "archive/2.md", "archive/3.md"]) unlinkSync(join(A.root, f));
+    expect((await A.sync()).held).toEqual([]); // four: fewer than five
+    expect(await onServer("moved")).toHaveLength(6);
+  });
+});

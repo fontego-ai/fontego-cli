@@ -152,8 +152,8 @@ per-workspace access.
   read it, the name is taken, the text to edit isn't there exactly once), 5 not allowed (your role, a token's reach,
   or the rules: a protected or rejected path, a secret, a file too big, an archived workspace), 6 the server can't be
   reached or is too busy now, or this machine's keychain isn't open yet (try again later), 7 a sync that left something new undone (a file refused for the first
-  time, something that couldn't be read, changes that still wait: the output says what, with \`"complete": false\`,
-  and the next sync tries again). A file refused before, unchanged, is listed in \`setAside\` and doesn't make it 7.
+  time, something that couldn't be read, changes that still wait, deletions held back: the output says what, with
+  \`"complete": false\`, and the next sync tries again). A file refused before, unchanged, is listed in \`setAside\` and doesn't make it 7.
 - Nothing is ever asked of you, nor of anyone with \`--json\`: an argument left out is a usage error, which lists the
   values it can take when they are known, and a secret left out has to come on stdin. With \`--json\`, \`--help\`
   and \`fontego help\` print \`{"help": ...}\` too.
@@ -194,6 +194,12 @@ A synced folder is a normal folder with a hidden \`.fontego/\` (don't touch it).
   they ignore stays on the server, named in \`leftOnServer\` (by \`fontego sync\` the first time, by \`fontego status\`
   always) with the rule. It isn't missing: read it with \`fontego cat\` if you need it, and don't change the rules
   to bring it down unless your person asks.
+- When half of the copy or more (at least 5 files) is deleted here at once, sync holds those deletions back and the
+  workspace keeps the files: they are listed in \`held\`. Tell your person and let them choose: \`fontego sync
+  --allow-deletes\` deletes them in the workspace too, \`fontego sync --restore\` brings them back here. Never pass
+  \`--allow-deletes\` on your own. To delete many files on purpose, \`fontego rm WORKSPACE PATH...\` does it in one commit.
+- If the folder or its \`.fontego/\` is removed, \`fontego watch\` stops (\`copy_gone\`) without deleting anything in
+  the workspace.
 
 ## Work without a synced copy
 

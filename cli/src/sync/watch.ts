@@ -1,6 +1,7 @@
 // `fontego watch`: keeps a folder in step with the server. It syncs a moment after you stop editing, as soon as the
 // server announces a commit, and every 30 s as a safety net. Without a connection it keeps watching and catches up
-// when the server is back. Only one watcher per folder.
+// when the server is back. Only one watcher per folder. It stops for good once the folder is no longer a synced copy
+// (removed, or its .fontego/ removed): what it would see then is an empty folder, not deletions to send.
 
 import { randomBytes } from "node:crypto";
 import { link, lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -11,6 +12,7 @@ import { KEYCHAIN_UNAVAILABLE } from "../config.ts";
 import type { SyncEngine, SyncReport } from "./engine.ts";
 import { FolderWatch } from "./folder-watch.ts";
 import { STATE_DIR } from "./ignore.ts";
+import { CopyGoneError } from "./state.ts";
 
 export interface WatchOptions {
   /** Quiet time after a local edit before syncing */
@@ -19,6 +21,11 @@ export interface WatchOptions {
   onReport?: (report: SyncReport) => void;
   onError?: (error: Error) => void;
   onEvent?: (message: string) => void;
+  /**
+   * The folder stopped being a synced copy (CopyGoneError: it, or its .fontego/, was removed): the watcher has stopped,
+   * and won't sync again.
+   */
+  onGone?: (error: CopyGoneError) => void;
   /** Watch the folder one subfolder at a time (the default on Linux) or with one recursive watch (folder-watch.ts) */
   perFolder?: boolean;
 }
@@ -211,7 +218,12 @@ export class Watcher {
           // A round may bring folders down, or files the workspace now has below an ignored folder: watch them.
           void this.disk?.refresh();
         },
-        (e) => this.opts.onError?.(e as Error),
+        (e) => {
+          if (e instanceof CopyGoneError) {
+            void this.stop();
+            this.opts.onGone?.(e);
+          } else this.opts.onError?.(e as Error);
+        },
       );
     }, delay);
   }
