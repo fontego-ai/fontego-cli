@@ -189,6 +189,8 @@ and scripts explore workspaces and keep a local folder in sync. The server and t
   GitHub release files (`fontego-<os>-<arch>`, `SHA256SUMS`, `install.sh`) and the npm packages: `fontego`, a Node
   launcher with no dependencies and no install script (`scripts/npm-launcher.cjs`, which passes signals and the exit
   code), and one `@fontego/cli-<os>-<arch>` per system as its optional dependencies, which npm picks by `os` and `cpu`.
+  The launcher's `mcpName` (`ai.fontego/fontego`) lets fontego-app's entry in the official MCP Registry list it as the
+  stdio proxy (`npx fontego mcp proxy`): the registry checks that npm's package names the entry before listing it.
   `install.sh` (Linux and macOS, no sudo) checks the download against `SHA256SUMS`. The version is written once, in
   `cli/package.json` (`version.ts`).
 - **`core` is the contract.** The API types, the path rules (`normalizePath`, with the names Windows and macOS take for

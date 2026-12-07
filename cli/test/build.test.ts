@@ -75,6 +75,8 @@ describe("the release build", () => {
     expect(launcher.version).toBe(VERSION);
     expect(launcher.bin).toEqual({ fontego: "bin/fontego.cjs" });
     expect(launcher.scripts).toBeUndefined();
+    // The official MCP Registry checks it before listing `npx fontego mcp proxy` under Fontego's entry.
+    expect(launcher.mcpName).toBe("ai.fontego/fontego");
     expect(Object.keys(launcher.optionalDependencies)).toContain(`@fontego/cli-${target}`);
     for (const v of Object.values(launcher.optionalDependencies)) expect(v).toBe(VERSION);
     const platform = JSON.parse(readFileSync(join(out, "npm", `cli-${target}`, "package.json"), "utf8"));
