@@ -119,7 +119,16 @@ export interface InstanceInfo {
     revocationEndpoint: string;
     clientId: string;
   };
+  /**
+   * Only while nobody can sign in yet, so the sign-in page can say why: `missing`, the server has no account (whoever
+   * runs it names the admin); `waiting`, its first admin hasn't chosen a password, with the link the server printed
+   * when it was set up (in its log, or the terminal of `fontego-server init`) or mailed them. Absent ever after.
+   */
+  firstAdmin?: FirstAdmin;
 }
+
+/** Why nobody can sign in to a server yet (InstanceInfo.firstAdmin). */
+export type FirstAdmin = "missing" | "waiting";
 
 /** The answer of the token endpoint to the CLI (RFC 6749 §5.1), plus when the session ends. */
 export interface TokenResponse {
