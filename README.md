@@ -33,6 +33,9 @@ new commands to every CLI without an update. `fontego help` lists what yours off
 This repo also holds `@fontego/core`, the API contract shared with the server. The server and the web app are in
 `fontego-app`. To work on it, see `AGENTS.md`.
 
+`fontego mcp add` connects the agents on your computer to your server's MCP, and `fontego setup` gives them the skill.
+The [plugin for AI agents](https://github.com/fontego-ai/fontego-plugin) brings both, for agents that take plugins.
+
 ## License
 
 Apache License 2.0 (`LICENSE`): use it, change it and build on it, also in closed products. The server and the web app,
