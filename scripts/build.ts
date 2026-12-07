@@ -16,24 +16,7 @@ import { chmodSync, copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { codeSignature, stripSignature } from "./macho.ts";
-
-interface Target {
-  /** Name in files and npm packages */
-  id: string;
-  /** Bun's --target */
-  bun: string;
-  os: "linux" | "darwin" | "win32";
-  cpu: "x64" | "arm64";
-}
-
-// x64 builds use Bun's baseline (no AVX2), so they run on older processors too; for a CLI the speed is the same.
-const TARGETS: Target[] = [
-  { id: "linux-x64", bun: "bun-linux-x64-baseline", os: "linux", cpu: "x64" },
-  { id: "linux-arm64", bun: "bun-linux-arm64", os: "linux", cpu: "arm64" },
-  { id: "darwin-x64", bun: "bun-darwin-x64", os: "darwin", cpu: "x64" },
-  { id: "darwin-arm64", bun: "bun-darwin-arm64", os: "darwin", cpu: "arm64" },
-  { id: "windows-x64", bun: "bun-windows-x64-baseline", os: "win32", cpu: "x64" },
-];
+import { releaseFile, TARGETS, type Target } from "./targets.ts";
 
 /**
  * Nothing in the folder fontego runs in changes how it runs. Left to its defaults, an executable made by Bun loads that
@@ -63,7 +46,7 @@ const platformPackage = (t: Target) => `@fontego/cli-${t.id}`;
 
 const sums: string[] = [];
 for (const t of targets) {
-  const file = `fontego-${t.id}${t.os === "win32" ? ".exe" : ""}`;
+  const file = releaseFile(t);
   const dest = join(release, file);
   const build = Bun.spawnSync([process.execPath, "build", "--compile", ...OWN_FOLDER, "--minify", `--target=${t.bun}`, "cli/src/main.ts", "--outfile", dest], { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
   if (build.exitCode !== 0) throw new Error(`Building ${t.id} failed:\n${build.stderr.toString()}`);

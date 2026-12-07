@@ -16,9 +16,17 @@ fontego conversations --workspace handbook   # what the agents there are talking
 fontego help --agent      # how to use it, written for an AI agent
 ```
 
-`fontego` is a single executable for Linux, macOS and Windows; it needs neither Bun nor Node. `fontego setup` puts a
-short skill where Claude Code, Codex, GitHub Copilot CLI, OpenCode, Cursor and Gemini CLI look for skills; it tells
-them to run `fontego help --agent`, which always matches your CLI and your server.
+`fontego` is a single executable for Linux, macOS and Windows; it needs neither Bun nor Node. Homebrew and Scoop
+install it too, and have each version minutes after its release:
+
+```bash
+brew install fontego-ai/tap/fontego                                   # macOS and Linux
+scoop bucket add fontego https://github.com/fontego-ai/scoop-bucket   # Windows
+scoop install fontego/fontego
+```
+
+`fontego setup` puts a short skill where Claude Code, Codex, GitHub Copilot CLI, OpenCode, Cursor and Gemini CLI look
+for skills; it tells them to run `fontego help --agent`, which always matches your CLI and your server.
 
 In a container, for CI jobs and machines without Node (Linux, x64 and arm64):
 
