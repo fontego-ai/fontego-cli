@@ -106,6 +106,16 @@ describe("fontego setup", () => {
     expect(field("description").length).toBeLessThanOrEqual(1024);
     expect(SKILL).toContain("fontego help --agent");
   });
+
+  test("the skill is its source file with setup's mark after the front matter, and nothing else", () => {
+    // The source is also the plugin's skill (fontego-ai/fontego-plugin), so the mark is setup's alone.
+    const source = readFileSync(join(import.meta.dir, "../src/skills/fontego/SKILL.md"), "utf8");
+    expect(source).not.toContain("<!--");
+    const lines = SKILL.split("\n");
+    const end = lines.indexOf("---", 1);
+    expect(lines[end + 2]).toStartWith("<!-- Written by `fontego setup`");
+    expect([...lines.slice(0, end + 2), ...lines.slice(end + 4)].join("\n")).toBe(source);
+  });
 });
 
 describe("hints for agents", () => {

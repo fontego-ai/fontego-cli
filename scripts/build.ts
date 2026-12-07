@@ -93,6 +93,10 @@ copyFileSync(join(ROOT, "install.sh"), join(release, "install.sh"));
 
 // The launcher: what `npm i -g fontego` installs. npm installs only the optional dependency that fits this machine
 // (by its os and cpu), and the launcher runs it. No install script: many installs don't run them.
+// `mcpName` is the name of Fontego's entry in the official MCP Registry (registry.modelcontextprotocol.io), which
+// fontego-app's releases publish: the registry lists `npx fontego mcp proxy` there only for a version of this package
+// that names that entry.
+const MCP_REGISTRY_NAME = "ai.fontego/fontego";
 const launcher = join(npm, "fontego");
 mkdirSync(join(launcher, "bin"), { recursive: true });
 copyFileSync(join(ROOT, "scripts/npm-launcher.cjs"), join(launcher, "bin", "fontego.cjs"));
@@ -106,7 +110,8 @@ writeFileSync(
       name: "fontego",
       description: "Shared folders for teams that work with agents: the fontego command",
       ...common,
-      keywords: ["fontego", "workspaces", "agents", "sync", "cli"],
+      keywords: ["fontego", "workspaces", "agents", "sync", "cli", "mcp"],
+      mcpName: MCP_REGISTRY_NAME,
       bin: { fontego: "bin/fontego.cjs" },
       files: ["bin", ...legal],
       engines: { node: ">=18" },

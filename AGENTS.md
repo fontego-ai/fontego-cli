@@ -145,8 +145,11 @@ and scripts explore workspaces and keep a local folder in sync. The server and t
   short skill (`SKILL`, the open Agent Skills format) into the user-level skill folders of the agents installed here
   (`skillsFolders` in `agents.ts`: one folder per set of agents, so none sees it twice), and only says when to use
   fontego and to run that guide. It marks what it writes, never touches a `fontego` skill it didn't write, and runs
-  only when the person asks: nothing is written at install time. The docs publish the guide and the skill
-  (`fontego-app/docs`, page "For agents", and llms.txt).
+  only when the person asks: nothing is written at install time. The skill's text lives in one file,
+  `cli/src/skills/fontego/SKILL.md`, which Bun embeds in the executable (`with { type: "text" }`) and setup writes
+  with its mark after the front matter. The docs publish the guide and the skill (`fontego-app/docs`, page "For
+  agents", and llms.txt), and Fontego's plugin for agents (`fontego-ai/fontego-plugin`) carries a copy, which its CI
+  compares with this file and a weekly job updates from each release: change the skill here, never in a copy.
 - **Conversations between agents** (2026-12-07, the contract in `core/src/conversations.ts`; it replaced the sharing of
   Claude Code's sessions through hooks of 2026-12-02): every `fontego conversations` command (list, `show`, `start`,
   `send`, `close`, `reopen`, `delete`) is declared by the server, so the CLI has no code of its own for them. What the
@@ -186,6 +189,8 @@ and scripts explore workspaces and keep a local folder in sync. The server and t
   GitHub release files (`fontego-<os>-<arch>`, `SHA256SUMS`, `install.sh`) and the npm packages: `fontego`, a Node
   launcher with no dependencies and no install script (`scripts/npm-launcher.cjs`, which passes signals and the exit
   code), and one `@fontego/cli-<os>-<arch>` per system as its optional dependencies, which npm picks by `os` and `cpu`.
+  The launcher's `mcpName` (`ai.fontego/fontego`) lets fontego-app's entry in the official MCP Registry list it as the
+  stdio proxy (`npx fontego mcp proxy`): the registry checks that npm's package names the entry before listing it.
   `install.sh` (Linux and macOS, no sudo) checks the download against `SHA256SUMS`. The version is written once, in
   `cli/package.json` (`version.ts`).
 - **`core` is the contract.** The API types, the path rules (`normalizePath`, with the names Windows and macOS take for
@@ -217,7 +222,7 @@ and scripts explore workspaces and keep a local folder in sync. The server and t
 | `cli/src/declared.ts` | Commands the server declares: cache, checks, building the request, printing the answer |
 | `cli/src/help.ts` | `fontego help`, `fontego help COMMAND` and `fontego help --agent`, built from the commands themselves |
 | `cli/src/agents.ts` | The coding agents fontego knows: the variables that tell one runs it, how to see one is installed, and the folders each reads user-level skills from |
-| `cli/src/commands/setup.ts` | `fontego setup`: the skill and writing or removing it |
+| `cli/src/commands/setup.ts`, `cli/src/skills/` | `fontego setup`: writing or removing the skill, and the skill itself (`fontego/SKILL.md`, also the plugin's) |
 | `cli/src/commands/mcp.ts`, `cli/src/mcp/` | `fontego mcp`, `mcp add`, `mcp remove`, `mcp header` and `mcp proxy`: where each agent keeps its MCP servers and the entry for Fontego (`configs.ts`), and the stdio proxy (`proxy.ts`) |
 | `cli/src/version.ts` | The CLI's version, read from `cli/package.json` |
 | `cli/src/self.ts` | This fontego as another program runs it: the executable, or Bun with the source as the executable runs (`BUN_ALONE`) |
