@@ -1,0 +1,387 @@
+# The package managers, for each release: the Homebrew formula (fontego-ai/homebrew-tap), the Scoop manifest
+# (fontego-ai/scoop-bucket) and the winget manifests (a pull request to microsoft/winget-pkgs), all written by
+# scripts/packages.ts from the release's SHA256SUMS. Each is tried first where it runs, and published only after:
+#
+#   Homebrew   installed and tested on Linux, on an Apple silicon Mac and on an Intel Mac, with brew audit and style
+#   Scoop      installed on Windows, and its checkver and autoupdate must find the same files
+#   winget     validated and installed by winget on Windows
+#
+# Runs when a release is published (a pre-release publishes nothing), and by hand for a version (Run workflow, X.Y.Z),
+# say to publish one again. A pull request that changes these files tries them all against the latest release and
+# publishes nothing.
+#
+# Needs, in this repository's settings (a fork has none of them, and publishes nothing):
+#   PACKAGES_APP_CLIENT_ID     (a variable) and PACKAGES_APP_PRIVATE_KEY (a secret): the organization's GitHub App that
+#                              may write the contents of fontego-ai/homebrew-tap and fontego-ai/scoop-bucket, installed
+#                              on those two repositories only. Each job asks it for a token of one hour, for its own
+#                              repository. Without them, the formula and the manifest are tried but not published, and
+#                              the job fails saying so.
+#   WINGET_TOKEN               a classic token with the public_repo scope, of the account that sends the winget pull
+#                              requests (Komac pushes to that account's fork of microsoft/winget-pkgs). Without it,
+#                              the winget manifests are only tried, and the job says so.
+name: Packages
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish (X.Y.Z); its release must exist"
+        required: true
+  pull_request:
+    paths:
+      - scripts/packages.ts
+      - scripts/targets.ts
+      - .github/workflows/packages.yml
+
+permissions: {}
+
+concurrency:
+  group: packages-${{ github.event_name == 'pull_request' && github.ref || 'publish' }}
+  # A pull request only tries, and its latest push is what matters; one publish waits for the one before.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  make:
+    if: github.event_name != 'release' || !github.event.release.prerelease
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.14
+
+      - id: version
+        name: Which version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.event.release.tag_name }}
+          INPUT: ${{ inputs.version }}
+        run: |
+          case "$EVENT" in
+            release) version=${TAG#v} ;;
+            workflow_dispatch) version=${INPUT#v} ;;
+            *) version=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName) && version=${version#v} ;;
+          esac
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$version' is not a release version (X.Y.Z): package managers get releases only"
+            exit 1
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+
+      - name: Write the files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir "$RUNNER_TEMP"
+          date=$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json publishedAt --jq '.publishedAt[0:10]')
+          bun scripts/packages.ts --version "$VERSION" --sums "$RUNNER_TEMP/SHA256SUMS" --date "$date" --out packages
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: packages/
+          if-no-files-found: error
+
+  homebrew-try:
+    needs: make
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-26, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions: {}
+    env:
+      VERSION: ${{ needs.make.outputs.version }}
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: packages
+
+      - name: Install it with Homebrew, from a tap laid out as fontego-ai/homebrew-tap
+        run: |
+          # On Linux runners Homebrew is there but not on the PATH.
+          command -v brew >/dev/null || eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          tap="$RUNNER_TEMP/tap"
+          cp -R packages/homebrew "$tap"
+          git -C "$tap" init -q -b main
+          git -C "$tap" add -A
+          git -C "$tap" -c user.name=ci -c user.email=ci@localhost commit -q -m "fontego $VERSION"
+          brew tap fontego-ai/tap "$tap"
+          brew install fontego-ai/tap/fontego
+          brew test fontego-ai/tap/fontego
+          brew audit --strict --online fontego-ai/tap/fontego
+          brew style fontego-ai/tap
+          got=$(fontego --version)
+          if [ "$got" != "$VERSION" ]; then
+            echo "::error::fontego says it is '$got', the release is $VERSION"
+            exit 1
+          fi
+
+  scoop-try:
+    needs: make
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions: {}
+    env:
+      VERSION: ${{ needs.make.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: packages
+
+      - name: Install it with Scoop, from a bucket laid out as fontego-ai/scoop-bucket
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          # A runner is an administrator, which Scoop refuses unless told.
+          Invoke-RestMethod https://get.scoop.sh -OutFile "$env:RUNNER_TEMP\install-scoop.ps1"
+          & "$env:RUNNER_TEMP\install-scoop.ps1" -RunAsAdmin
+          $env:PATH = "$env:USERPROFILE\scoop\shims;$env:PATH"
+
+          $bucket = Join-Path $env:RUNNER_TEMP 'bucket'
+          Copy-Item -Recurse packages\scoop $bucket
+          git -C $bucket init -q -b main
+          git -C $bucket add -A
+          git -C $bucket -c user.name=ci -c user.email=ci@localhost commit -q -m "fontego $env:VERSION"
+          # Scoop takes a bucket by its Git URL, not by a path.
+          scoop bucket add fontego ([System.Uri]$bucket).AbsoluteUri
+          if ($LASTEXITCODE) { throw "scoop bucket add failed" }
+          scoop install fontego/fontego
+          if ($LASTEXITCODE) { throw "scoop install failed" }
+          $got = (fontego --version | Out-String).Trim()
+          if ($got -ne $env:VERSION) { throw "fontego says it is '$got', the release is $env:VERSION" }
+
+      - name: Scoop's checkver and autoupdate find the same files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $checkver = "$env:USERPROFILE\scoop\apps\scoop\current\bin\checkver.ps1"
+          $dir = Join-Path $env:RUNNER_TEMP 'autoupdate'
+          New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item packages\scoop\bucket\fontego.json $dir
+          & $checkver -App fontego -Dir $dir -ThrowError
+          # Written again by autoupdate for this same version: the same URL, and the hash it read from SHA256SUMS.
+          & $checkver -App fontego -Dir $dir -Version $env:VERSION -ForceUpdate -ThrowError
+          $ours = (Get-Content packages\scoop\bucket\fontego.json -Raw | ConvertFrom-Json).architecture.'64bit'
+          $theirs = (Get-Content (Join-Path $dir 'fontego.json') -Raw | ConvertFrom-Json).architecture.'64bit'
+          if ($theirs.url -ne $ours.url -or $theirs.hash -ne $ours.hash) {
+            throw "autoupdate wrote $($theirs.url) $($theirs.hash), the manifest has $($ours.url) $($ours.hash)"
+          }
+
+  winget-try:
+    needs: make
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions: {}
+    env:
+      VERSION: ${{ needs.make.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: packages
+
+      # The runner's winget is older than the manifest schema winget-pkgs asks for, and Repair-WinGetPackageManager
+      # can't update it on Windows Server: winget from its own release, pinned, with its x64 dependencies.
+      - name: Install a winget that knows the schema
+        shell: pwsh
+        env:
+          WINGET: v1.29.380
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $files = @{
+            'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle' = '65DEA9C01CE08EE7B763366B27C0E651F97DB857C11CA9B9C301826C10092F2E'
+            'DesktopAppInstaller_Dependencies.zip'                   = 'BA875AFE9D190F61218985AC0292A99D1DB710BF93E13C68944CA9D89F0D82D1'
+          }
+          gh release download $env:WINGET -R microsoft/winget-cli -D winget @($files.Keys | ForEach-Object { '-p', $_ })
+          foreach ($f in $files.Keys) {
+            if ((Get-FileHash "winget\$f").Hash -ne $files[$f]) { throw "$f isn't the one of winget $env:WINGET" }
+          }
+          Expand-Archive winget\DesktopAppInstaller_Dependencies.zip winget\dependencies
+          Add-AppxPackage -Path winget\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle `
+            -DependencyPath (Get-ChildItem winget\dependencies\x64\*.appx).FullName -ForceApplicationShutdown
+          $got = (winget --version | Out-String).Trim()
+          if ($got -ne $env:WINGET) { throw "winget is $got, not $env:WINGET" }
+
+      - name: Validate and install it with winget
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          winget settings --enable LocalManifestFiles
+          $manifest = "packages\winget\manifests\f\Fontego\CLI\$env:VERSION"
+          winget validate --manifest $manifest
+          winget install --manifest $manifest --accept-package-agreements --accept-source-agreements --disable-interactivity
+          $got = (& "$env:LOCALAPPDATA\Microsoft\WinGet\Links\fontego.exe" --version | Out-String).Trim()
+          if ($got -ne $env:VERSION) { throw "fontego says it is '$got', the release is $env:VERSION" }
+
+  homebrew:
+    needs: [make, homebrew-try]
+    if: github.event_name != 'pull_request' && github.repository == 'fontego-ai/fontego-cli'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    env:
+      VERSION: ${{ needs.make.outputs.version }}
+    steps:
+      - name: The app that writes to homebrew-tap is set up
+        env:
+          CLIENT_ID: ${{ vars.PACKAGES_APP_CLIENT_ID }}
+          KEY: ${{ secrets.PACKAGES_APP_PRIVATE_KEY }}
+        run: |
+          if [ -z "$CLIENT_ID" ] || [ -z "$KEY" ]; then
+            echo "::error::Without the variable PACKAGES_APP_CLIENT_ID and the secret PACKAGES_APP_PRIVATE_KEY (the GitHub App installed on fontego-ai/homebrew-tap and fontego-ai/scoop-bucket), homebrew-tap doesn't get fontego $VERSION. The formula was tried and is in this run's artifact."
+            exit 1
+          fi
+      - id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PACKAGES_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PACKAGES_APP_PRIVATE_KEY }}
+          owner: fontego-ai
+          repositories: homebrew-tap
+          permission-contents: write
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: packages
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: fontego-ai/homebrew-tap
+          token: ${{ steps.token.outputs.token }}
+          path: homebrew-tap
+      - name: Publish the formula
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          APP: ${{ steps.token.outputs.app-slug }}
+        run: |
+          cp -R packages/homebrew/. homebrew-tap/
+          cd homebrew-tap
+          git add -A
+          if git diff --cached --quiet; then
+            echo "homebrew-tap already has fontego $VERSION as written now."
+            exit 0
+          fi
+          # As the app's own bot user, which is who pushes.
+          id=$(gh api "/users/$APP%5Bbot%5D" --jq .id)
+          git -c user.name="$APP[bot]" -c user.email="$id+$APP[bot]@users.noreply.github.com" commit -q -m "fontego $VERSION"
+          git push origin HEAD:main
+          echo "### Homebrew: fontego $VERSION in fontego-ai/homebrew-tap" >>"$GITHUB_STEP_SUMMARY"
+
+  scoop:
+    needs: [make, scoop-try]
+    if: github.event_name != 'pull_request' && github.repository == 'fontego-ai/fontego-cli'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    env:
+      VERSION: ${{ needs.make.outputs.version }}
+    steps:
+      - name: The app that writes to scoop-bucket is set up
+        env:
+          CLIENT_ID: ${{ vars.PACKAGES_APP_CLIENT_ID }}
+          KEY: ${{ secrets.PACKAGES_APP_PRIVATE_KEY }}
+        run: |
+          if [ -z "$CLIENT_ID" ] || [ -z "$KEY" ]; then
+            echo "::error::Without the variable PACKAGES_APP_CLIENT_ID and the secret PACKAGES_APP_PRIVATE_KEY (the GitHub App installed on fontego-ai/homebrew-tap and fontego-ai/scoop-bucket), scoop-bucket doesn't get fontego $VERSION. The manifest was tried and is in this run's artifact."
+            exit 1
+          fi
+      - id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PACKAGES_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PACKAGES_APP_PRIVATE_KEY }}
+          owner: fontego-ai
+          repositories: scoop-bucket
+          permission-contents: write
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: packages
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: fontego-ai/scoop-bucket
+          token: ${{ steps.token.outputs.token }}
+          path: scoop-bucket
+      - name: Publish the manifest
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          APP: ${{ steps.token.outputs.app-slug }}
+        run: |
+          cp -R packages/scoop/. scoop-bucket/
+          cd scoop-bucket
+          git add -A
+          if git diff --cached --quiet; then
+            echo "scoop-bucket already has fontego $VERSION as written now."
+            exit 0
+          fi
+          # As the app's own bot user, which is who pushes.
+          id=$(gh api "/users/$APP%5Bbot%5D" --jq .id)
+          git -c user.name="$APP[bot]" -c user.email="$id+$APP[bot]@users.noreply.github.com" commit -q -m "fontego $VERSION"
+          git push origin HEAD:main
+          echo "### Scoop: fontego $VERSION in fontego-ai/scoop-bucket" >>"$GITHUB_STEP_SUMMARY"
+
+  winget:
+    needs: [make, winget-try]
+    if: github.event_name != 'pull_request' && github.repository == 'fontego-ai/fontego-cli'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {}
+    env:
+      VERSION: ${{ needs.make.outputs.version }}
+      KOMAC: "2.17.2"
+      KOMAC_SHA256: b03b020eec98acfb0b53e284a6e21815b884be33de6785b97e7a120f0e748966
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: packages
+      - name: Send the pull request to microsoft/winget-pkgs
+        env:
+          GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if [ -z "$GITHUB_TOKEN" ]; then
+            echo "::notice::No WINGET_TOKEN in this repository: the winget manifests were tried, not sent."
+            exit 0
+          fi
+          export GH_TOKEN="$GITHUB_TOKEN"
+          if gh api "repos/microsoft/winget-pkgs/contents/manifests/f/Fontego/CLI/$VERSION" --silent 2>/dev/null; then
+            echo "winget-pkgs already has Fontego.CLI $VERSION."
+            exit 0
+          fi
+          open=$(gh pr list --repo microsoft/winget-pkgs --state open --search "Fontego.CLI $VERSION in:title" --json url --jq '.[0].url')
+          if [ -n "$open" ]; then
+            echo "A pull request for Fontego.CLI $VERSION is already open: $open"
+            exit 0
+          fi
+          # Komac starts its branch on the token owner's fork from winget-pkgs' latest commit, which the fork must have.
+          fork="$(gh api user --jq .login)/winget-pkgs"
+          if gh api "repos/$fork" --silent 2>/dev/null; then
+            gh api -X POST "repos/$fork/merge-upstream" -f branch=master --silent
+          fi
+          tarball="komac-$KOMAC-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSLo "$RUNNER_TEMP/$tarball" "https://github.com/russellbanks/Komac/releases/download/v$KOMAC/$tarball"
+          echo "$KOMAC_SHA256  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP" komac
+          "$RUNNER_TEMP/komac" submit "packages/winget/manifests/f/Fontego/CLI/$VERSION" --yes
+          echo "### winget: pull request for Fontego.CLI $VERSION sent" >>"$GITHUB_STEP_SUMMARY"

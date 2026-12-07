@@ -226,7 +226,8 @@ and scripts explore workspaces and keep a local folder in sync. The server and t
 | `cli/src/commands/mcp.ts`, `cli/src/mcp/` | `fontego mcp`, `mcp add`, `mcp remove`, `mcp header` and `mcp proxy`: where each agent keeps its MCP servers and the entry for Fontego (`configs.ts`), and the stdio proxy (`proxy.ts`) |
 | `cli/src/version.ts` | The CLI's version, read from `cli/package.json` |
 | `cli/src/self.ts` | This fontego as another program runs it: the executable, or Bun with the source as the executable runs (`BUN_ALONE`) |
-| `scripts/build.ts`, `scripts/macho.ts`, `scripts/npm-launcher.cjs`, `scripts/npm-readme.md`, `install.sh` | The release: executables (`macho.ts`: the signature of the macOS ones), npm packages and the install script (see above) |
+| `scripts/build.ts`, `scripts/targets.ts`, `scripts/macho.ts`, `scripts/npm-launcher.cjs`, `scripts/npm-readme.md`, `install.sh` | The release: executables (`targets.ts`: the systems and their file names; `macho.ts`: the signature of the macOS ones), npm packages and the install script (see above) |
+| `scripts/packages.ts`, `.github/workflows/packages.yml` | What Homebrew, Scoop and winget install for a release, and the workflow that tries it and publishes it (see How to work) |
 | `Dockerfile`, `.github/workflows/image.yml` | The command's container image and the workflow that publishes it (see How to work) |
 | `.github/workflows/ci.yml` | Every pull request and push to `main`: the typecheck and `bun test`, with fontego-app's `main` next to the repo for the server the tests start. No secrets, so forks run it too |
 | `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `.github/ISSUE_TEMPLATE/`, `.github/pull_request_template.md` | What GitHub shows: how to contribute and accept the CLA, how to report a flaw privately and which versions get fixes, the Contributor Covenant 3.0, and the forms for issues and pull requests |
@@ -257,10 +258,11 @@ bun run build --only linux-x64 --out /tmp/fontego-dist
   first and `fontego` last, so it never names a package that isn't there yet (each publish takes the maintainer's
   two-factor approval, which waits about five minutes; a new version is staged for a few minutes before `npm view` shows
   it, and publishing it again then fails with 409). 0.1.0 went out so on 2026-11-22; `fontego@0.0.0`, which only held
-  the name, is deprecated. `https://fontego.ai/install.sh` redirects to the latest release's `install.sh`. macOS: Bun
-  signs the arm64 executable ad hoc, as an arm64 Mac requires; the x64 one would keep the Bun runtime's own signature,
-  which no longer matches the file (a Mac kills such a program), so the build takes it out (`scripts/macho.ts`): an
-  Intel Mac or Rosetta runs it unsigned. Neither is notarized, which takes a Mac and Apple's tools.
+  the name, is deprecated. Publishing the release also runs `.github/workflows/packages.yml` (below).
+  `https://fontego.ai/install.sh` redirects to the latest release's `install.sh`. macOS: Bun signs the arm64 executable
+  ad hoc, as an arm64 Mac requires; the x64 one would keep the Bun runtime's own signature, which no longer matches the
+  file (a Mac kills such a program), so the build takes it out (`scripts/macho.ts`): an Intel Mac or Rosetta runs it
+  unsigned. Neither is notarized, which takes a Mac and Apple's tools.
 - **The container image** (`Dockerfile`): the same executable as a release (`scripts/build.ts`), on Debian slim with
   a shell for CI systems, as the user `fontego` (1000) in `/work`, with `FONTEGO_CREDENTIAL_STORE=file`. Bun
   cross-compiles and the last stage only copies files, so building it for another architecture needs no emulation.
@@ -270,10 +272,28 @@ bun run build --only linux-x64 --out /tmp/fontego-dist
   version without a pre-release part `X.Y` and `latest`, for linux/amd64 and linux/arm64, with provenance and an
   SBOM. The repository needs the variable `DOCKERHUB_USERNAME` and the secret `DOCKERHUB_TOKEN`; forks skip it.
   `fontego-app`'s `scripts/check-image.sh` uses it against a server image, end to end.
+- **The package managers** follow each release by themselves: `.github/workflows/packages.yml` runs when a release is
+  published (not a pre-release). `scripts/packages.ts` writes, from the release's `SHA256SUMS`, the Homebrew formula,
+  the Scoop manifest and the winget manifests, where their texts (description, tags) are; each is tried with its own
+  package manager first (Homebrew on Linux, an Apple silicon Mac and an Intel Mac, with `brew audit --strict` and
+  `brew style`; Scoop on Windows, whose checkver and autoupdate must find the same files; winget's `validate` and
+  `install` on Windows), and then the formula is pushed to `fontego-ai/homebrew-tap`, the manifest to
+  `fontego-ai/scoop-bucket` (public repositories of their own, with their own CI and nothing written by hand), and the
+  winget manifests go to `microsoft/winget-pkgs` as a pull request with Komac. It pushes as the organization's GitHub
+  App installed on those two repositories only, with write access to their contents and nothing else (variable
+  `PACKAGES_APP_CLIENT_ID`, secret `PACKAGES_APP_PRIVATE_KEY`): each job takes a token of one hour for its own
+  repository. winget needs `WINGET_TOKEN`, a classic token with `public_repo` of the account that sends the pull
+  request, and without it the job only says so. Run it by hand (Run workflow, a version) to publish one again; a pull
+  request that changes these files tries them all against the latest release and publishes nothing. aqua (and
+  `mise use aqua:fontego-ai/fontego-cli`) reads the releases by itself: its registry entry names the files, not a
+  version, so a release that renames the executables also needs that entry changed (`pkgs/fontego-ai/fontego-cli` in
+  `aquaproj/aqua-registry`).
 
 - `cli/test/build.test.ts` builds this system's executable and uses it as a person would: on its own, through the
   npm launcher, and installed by `install.sh` from a local server laid out like GitHub releases.
 - `cli/test/macho.test.ts` builds the two macOS executables and checks their signatures (arm64 ad hoc, x64 none).
+- `cli/test/packages.test.ts` checks what `scripts/packages.ts` writes: each executable with its own hash, where each
+  package manager looks for it; the workflow above tries them with the package managers themselves.
 - `cli/test/safety.test.ts` checks, inside the test process, what keeps credentials where they belong: addresses,
   where requests go, redirects, what opens in the browser, the renewal lock and the private files.
 - The tests run the server in a temporary folder on a free port; they never touch real data. They run as no agent
