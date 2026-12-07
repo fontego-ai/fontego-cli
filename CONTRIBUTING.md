@@ -3,6 +3,10 @@
 Issues and pull requests are welcome. Everyone taking part follows the [code of conduct](CODE_OF_CONDUCT.md). A
 security flaw goes privately, never in an issue: see [SECURITY.md](SECURITY.md).
 
+Fontego is written largely with AI coding agents, and contributions made with them are welcome on the same terms as
+any other: you answer for what you send, you have read it, and its tests pass. How the project itself uses AI is in
+[AI-DECLARATION.md](AI-DECLARATION.md).
+
 ## Setting it up
 
 The tests run the commands against a real server, started from [fontego-app](https://github.com/fontego-ai/fontego-app)

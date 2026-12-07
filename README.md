@@ -31,7 +31,8 @@ Besides the commands for a synced folder, `fontego` runs the ones your server de
 new commands to every CLI without an update. `fontego help` lists what yours offers.
 
 This repo also holds `@fontego/core`, the API contract shared with the server. The server and the web app are in
-`fontego-app`. To work on it, see `AGENTS.md`.
+`fontego-app`. To work on it, see `AGENTS.md`. Most of the code is written by AI coding agents under the maintainer's
+direction: [AI-DECLARATION.md](AI-DECLARATION.md) says how.
 
 `fontego mcp add` connects the agents on your computer to your server's MCP, and `fontego setup` gives them the skill.
 The [plugin for AI agents](https://github.com/fontego-ai/fontego-plugin) brings both, for agents that take plugins.
