@@ -92,6 +92,20 @@ export class StateError extends Error {
   }
 }
 
+/**
+ * A synced folder that stopped being one while fontego worked on it: the folder, or its .fontego/, was removed (deleted,
+ * moved away, a disk no longer there). What it would read there now is an empty folder, not a person's deletions, so it
+ * stops: nothing more goes up from it, and the workspace keeps its files.
+ */
+export class CopyGoneError extends StateError {
+  constructor(root: string, workspace: string) {
+    super(
+      `${root} is no longer a synced copy: the folder or its ${STATE_DIR}/ was removed while fontego worked on it, so it stopped without deleting anything in the workspace.`,
+      `The workspace keeps its files. For a copy here again: fontego clone ${workspace} ${root} (into a new or empty folder), or fontego link ${workspace} ${root} if the files are still there.`,
+    );
+  }
+}
+
 /** What is wrong with a parsed state, or null. */
 function stateProblem(s: unknown): string | null {
   if (!s || typeof s !== "object" || Array.isArray(s)) return "it isn't an object";
@@ -163,7 +177,10 @@ const validSender = (b: unknown) => {
 
 export async function saveState(root: string, state: SyncState) {
   const path = statePath(root);
-  await mkdir(dirname(path), { recursive: true });
+  // Only .fontego/, never the folder above it: a synced folder removed while fontego works on it isn't made again.
+  await mkdir(dirname(path)).catch((e: NodeJS.ErrnoException) => {
+    if (e.code !== "EEXIST") throw e;
+  });
   // A temporary file of its own: two writers never write into the same one (and a lock keeps them apart anyway).
   const tmp = `${path}.${process.pid}-${randomBytes(4).toString("hex")}.tmp`;
   await writeFile(tmp, JSON.stringify(state, null, 1) + "\n", { mode: 0o600 });

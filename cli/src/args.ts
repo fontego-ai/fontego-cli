@@ -42,6 +42,8 @@ export interface Usage {
   summary: string;
   group: string;
   admin?: boolean;
+  /** The part in beta it belongs to: help marks its summary "(beta)" */
+  beta?: string;
   args?: UsageArg[];
   flags?: UsageFlag[];
 }

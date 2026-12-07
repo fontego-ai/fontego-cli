@@ -7,7 +7,7 @@ import { quote } from "../ask.ts";
 import { ClientError } from "../client.ts";
 import { KEYCHAIN_UNAVAILABLE } from "../config.ts";
 import type { Connection } from "../connect.ts";
-import { localStatus, ruleText, SyncEngine, whatItTakes, type SyncReport } from "../sync/engine.ts";
+import { localStatus, ruleText, SyncEngine, whatItTakes, type EngineOptions, type SyncReport } from "../sync/engine.ts";
 import { loadIgnoreRules, type IgnoreMatch } from "../sync/ignore.ts";
 import { isConflictCopy, own, scan } from "../sync/local.ts";
 import { findRoot, loadState, newState, saveState, statePath, type IgnoreRule } from "../sync/state.ts";
@@ -89,6 +89,21 @@ function describeSyncIssues(r: SyncReport): string[] {
   return lines;
 }
 
+/**
+ * What sync, status and watch say of deletions held back (SyncReport.held), with the two ways out, both run on this
+ * folder. `watching`: said by a watch, which has to stop first, since only one fontego works on a folder at a time.
+ */
+export function heldLines(root: string, held: string[], watching = false): string[] {
+  if (!held.length) return [];
+  const names = `${held.slice(0, 3).join(", ")}${held.length > 3 ? ` and ${held.length - 3} more` : ""}`;
+  const dir = quote(root);
+  return [
+    `held back: ${held.length} files deleted here at once (${names}), half of this copy or more, so the workspace keeps them until you choose${watching ? ". Stop this watch first, then" : ""}:`,
+    `  to delete them there too: fontego sync --allow-deletes ${dir}`,
+    `  to bring them back here:  fontego sync --restore ${dir}`,
+  ];
+}
+
 /** What stays set aside as before, in one line (fontego sync; watch says only what is new). */
 export function setAsideLine(r: SyncReport): string | null {
   if (!r.setAside.length) return null;
@@ -119,13 +134,13 @@ async function folder(dirArg: string | undefined) {
  * The synced folder a command changes, with its lock taken before its state is read (so no other fontego changes it
  * meanwhile), and a sync engine signed in to its instance. `release` gives the lock back.
  */
-async function lockedFolder(rc: RunContext, dirArg: string | undefined, command: string) {
+async function lockedFolder(rc: RunContext, dirArg: string | undefined, command: string, opts: EngineOptions = {}) {
   const root = rootOf(dirArg);
   const release = await acquireLock(root, command);
   try {
     const state = await loadState(root);
     const conn = await rc.connect({ folderUrl: state.url });
-    return { root, state, release, conn, client: conn.client, engine: new SyncEngine(root, conn.client, state) };
+    return { root, state, release, conn, client: conn.client, engine: new SyncEngine(root, conn.client, state, opts) };
   } catch (e) {
     await release();
     throw e;
@@ -245,7 +260,7 @@ export const folderCommands: Builtin[] = [
           st.ignored.length && !rc.parsed.flags.ignored
             ? [`${st.ignored.length} ignored here (fontego status --ignored lists them; fontego check-ignore PATH says why).`]
             : [];
-        return [`${state.workspace} in ${root}`, lines.length ? lines.join("\n") : "Nothing to send.", ...refused, ...notes, ...rulesNotRead, ...ignored].join("\n");
+        return [`${state.workspace} in ${root}`, lines.length ? lines.join("\n") : "Nothing to send.", ...heldLines(root, st.held), ...refused, ...notes, ...rulesNotRead, ...ignored].join("\n");
       });
     },
   },
@@ -290,11 +305,26 @@ export const folderCommands: Builtin[] = [
     summary: "Sync once: bring down, send up",
     group: FOLDERS,
     args: [DIR],
+    flags: [
+      {
+        name: "allow-deletes",
+        type: "boolean",
+        description: "Delete in the workspace every file deleted here, also when so many went at once that sync holds them back",
+      },
+      { name: "restore", type: "boolean", description: "Bring back here the files deleted here that the workspace still has, instead of deleting them there" },
+    ],
     async run(rc) {
-      const { root, engine, release } = await lockedFolder(rc, rc.parsed.args.DIR, "fontego sync");
+      const allowDeletes = rc.parsed.flags["allow-deletes"] === true;
+      const restore = rc.parsed.flags.restore === true;
+      if (allowDeletes && restore) throw new UsageError("Give either --allow-deletes or --restore, not both.");
+      const { root, engine, release } = await lockedFolder(rc, rc.parsed.args.DIR, "fontego sync", { allowDeletes });
       try {
+        const restored = restore ? await engine.restoreDeleted() : [];
         const r = await engine.sync();
-        rc.print({ root, complete: !incomplete(r), ...r }, () => [describeReport(r).join("\n") || "Up to date.", setAsideLine(r)].filter((l) => l !== null).join("\n"));
+        const restoring = restore ? [restored.length ? `Bringing back the ${restored.length} file(s) deleted here that the workspace still has.` : "Nothing deleted here to bring back."] : [];
+        rc.print({ root, complete: !incomplete(r), ...(restore ? { restored } : {}), ...r }, () =>
+          [...restoring, describeReport(r).join("\n") || "Up to date.", ...heldLines(root, r.held), setAsideLine(r)].filter((l) => l !== null).join("\n"),
+        );
         if (incomplete(r)) process.exitCode = EXIT.partial;
       } finally {
         await release();
@@ -311,14 +341,26 @@ export const folderCommands: Builtin[] = [
       const log = (line: string) =>
         rc.json ? console.log(JSON.stringify({ at: new Date().toISOString(), message: line })) : console.log(`${localTime()}  ${line}`);
       let lastError = "";
+      // Deletions held back are said once, and again only when what is held changes.
+      let lastHeld = "";
+      let gone: (e: Error) => void = () => {};
+      const stopped = new Promise<never>((_, reject) => (gone = reject));
       const watcher = new Watcher(engine, client, {
         onReport: (r) => {
           if (lastError) log("carrying on");
           lastError = "";
-          if (rc.json && (r.pulled.length || r.pushed.length || r.conflicts.length || r.skipped.length || r.leftOnServer.length)) {
+          const held = r.held.join("\n");
+          const heldChanged = held !== lastHeld;
+          if (rc.json && (r.pulled.length || r.pushed.length || r.conflicts.length || r.skipped.length || r.leftOnServer.length || heldChanged)) {
             console.log(JSON.stringify({ at: new Date().toISOString(), report: r }));
-          } else if (!rc.json) for (const l of describeReport(r)) log(l);
+          } else if (!rc.json) {
+            for (const l of describeReport(r)) log(l);
+            if (heldChanged) for (const l of r.held.length ? heldLines(root, r.held, true) : ["nothing held back any more"]) log(l);
+          }
+          lastHeld = held;
         },
+        // The folder is no longer a synced copy: watching has stopped, and the command fails with why and what to do.
+        onGone: (e) => gone(e),
         onError: (e) => {
           // Signed out (the session ended, or the token was refused), or the keychain with the sign-in isn't open yet
           // (just after the computer starts): wait, and say so once.
@@ -341,7 +383,13 @@ export const folderCommands: Builtin[] = [
       process.on("SIGINT", stop);
       process.on("SIGTERM", stop);
       log(`watching ${root} (${state.workspace} on ${conn.label}); Ctrl+C to stop`);
-      await watcher.start();
+      try {
+        await watcher.start();
+        await stopped;
+      } finally {
+        await watcher.stop();
+        await release();
+      }
     },
   },
   {

@@ -142,7 +142,7 @@ const FILE_FLAG_NAME = /^(photo|edits|file|[a-z][a-z0-9-]*-file)$/;
  * run with `bash -s`, the list a `while read` goes through), so which commands take it is not the server's to say: a
  * value any other command leaves out has to be given.
  */
-const READS_STDIN = new Set(["write", "admin settings set"]);
+const READS_STDIN = new Set(["write", "conversations send", "admin settings set"]);
 /** The most a declared command may send of one file, whatever the server says */
 const MAX_FILE_FLAG = 64 * 1024 * 1024;
 const COMMAND_NAME = /^[a-z][a-z0-9-]*( [a-z][a-z0-9-]*){0,2}$/;
@@ -174,6 +174,7 @@ export function checkCommand(spec: CommandSpec, builtins: Iterable<string>): str
   for (const f of flags) if (f.value !== undefined && !ARG_NAME.test(f.value)) out.push(`${at}: --${f.name} ${f.value} isn't a plain value name`);
   const said = [spec.summary, spec.group, ...args.map((a) => a.description), ...flags.map((f) => f.description)];
   if (said.some((t) => t !== undefined && (typeof t !== "string" || !ONE_LINE.test(t)))) out.push(`${at}: its summary, group and descriptions must be one line each`);
+  if (spec.beta !== undefined && (typeof spec.beta !== "string" || !/^[a-z][a-z0-9-]{0,39}$/.test(spec.beta))) out.push(`${at}: beta names a part in beta, in plain lowercase words`);
   for (const a of args) if (a.secret && !a.optional) out.push(`${at}: ${a.name} is a secret, so it must be optional (left out, it is asked for)`);
   if (args.some((a) => a.secret || a.stdin) && spec.aliases?.length) out.push(`${at}: it may read stdin, so it can't have other names`);
   for (const a of args) if (a.stdin && !a.optional) out.push(`${at}: ${a.name} comes from stdin when left out, so it must be optional`);
@@ -326,7 +327,8 @@ export async function runCommand(spec: CommandSpec, parsed: Parsed, client: Clie
   const readers = stdinReaders(spec, parsed);
   if (!READS_STDIN.has(spec.name)) {
     const left = (spec.args ?? []).find((a) => readers.includes(a.name));
-    if (left) throw new UsageError(`${left.name} is missing, and this fontego reads stdin only for ${[...READS_STDIN].map((n) => `fontego ${n}`).join(" and ")}: ${usageLine(spec)}`);
+    const which = [...READS_STDIN].map((n) => `fontego ${n}`);
+    if (left) throw new UsageError(`${left.name} is missing, and this fontego reads stdin only for ${which.slice(0, -1).join(", ")} and ${which.at(-1)}: ${usageLine(spec)}`);
   }
   if (readers.length > 1) throw new UsageError(`Only one value can come from stdin, and ${readers.join(" and ")} would: give the others here. ${usageLine(spec)}`);
   // A secret left out is asked for; it lands in parsed, so trying the command again doesn't ask twice.

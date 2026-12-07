@@ -102,7 +102,10 @@ describe("your preferences", () => {
     expect((await fontego("preferences", "get", "filesView")).out).toEndWith("\nThe default.\n");
 
     const bad = await fontego("preferences", "set", "filesView", "columns", "--json");
-    expect(JSON.parse(bad.out).error).toMatchObject({ code: "invalid_value", message: "filesView: is grid or tree." });
+    expect(JSON.parse(bad.out).error).toMatchObject({ code: "invalid_value", message: "filesView: is grid, tree or an extension's view (EXTENSION.VIEW)." });
+    // An extension's view, by its name: whether this server has it is the web app's to see (it shows the grid if not)
+    expect((await fontego("preferences", "set", "filesView", "sourcecodemap.files")).out.trim()).toBe("filesView is now sourcecodemap.files.");
+    expect((await fontego("preferences", "reset", "filesView")).code).toBe(0);
 
     // A list, as text
     const list = JSON.parse((await fontego("preferences", "set", "pinned", "bakery,bakery", "--json")).out);

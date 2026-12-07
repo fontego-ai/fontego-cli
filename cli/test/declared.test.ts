@@ -224,7 +224,7 @@ describe("a flag that sends a file, or null", () => {
     };
     const never = {} as Client;
     const parsed = () => ({ args: { WORKSPACE: "notes" }, flags: {} });
-    await expect(runCommand(listing, parsed(), never, { json: true })).rejects.toThrow("MORE is missing, and this fontego reads stdin only for fontego write and fontego admin settings set");
+    await expect(runCommand(listing, parsed(), never, { json: true })).rejects.toThrow("MORE is missing, and this fontego reads stdin only for fontego write, fontego conversations send and fontego admin settings set");
     const secret: CommandSpec = { ...listing, args: [listing.args![0]!, { name: "PASSWORD", to: "body.password", optional: true, secret: true }] };
     if (!process.stdin.isTTY) await expect(runCommand(secret, parsed(), never, { json: true })).rejects.toThrow("PASSWORD is missing, and this fontego reads stdin only for");
     // Nor under another name of a command that does

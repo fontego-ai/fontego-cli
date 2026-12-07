@@ -322,6 +322,67 @@ describe("fontego CLI", () => {
     rmSync(parent, { recursive: true, force: true });
   });
 
+  test("many files deleted at once: sync holds them back (7) until --restore or --allow-deletes", async () => {
+    await s.call(s.adminToken, "POST", "/v1/workspaces", { slug: "many" });
+    await s.call(s.adminToken, "PUT", "/v1/workspaces/many/members/ana@example.org", { role: "editor" });
+    const ops = Array.from({ length: 8 }, (_, i) => ({ op: "put", path: `n${i}.md`, content: `note ${i}\n`, baseHash: null }));
+    await s.call(ana.token, "POST", "/v1/workspaces/many/changes", { baseCommit: null, ops });
+    const parent = tempDir("fontego-cli-many-");
+    const dir = join(parent, "many");
+    expect((await fontego(["clone", "many", dir])).code).toBe(0);
+    const gone = Array.from({ length: 6 }, (_, i) => `n${i}.md`);
+    for (const f of gone) rmSync(join(dir, f));
+    const blobs = async () => ((await s.call(ana.token, "GET", "/v1/workspaces/many/tree?recursive=1")).data.entries as any[]).filter((e) => e.type === "blob");
+
+    const held = await fontego(["sync", dir]);
+    expect(held.code).toBe(7);
+    expect(held.out).toContain("held back: 6 files deleted here at once");
+    expect(held.out).toContain(`fontego sync --allow-deletes ${dir}`);
+    expect(held.out).toContain(`fontego sync --restore ${dir}`);
+    const json = JSON.parse((await fontego(["sync", dir, "--json"])).out);
+    expect([json.complete, json.held]).toEqual([false, gone]);
+    expect(JSON.parse((await fontego(["status", dir, "--json"])).out).held).toEqual(gone);
+    expect(await blobs()).toHaveLength(8);
+
+    expect((await fontego(["sync", dir, "--restore", "--allow-deletes"])).code).toBe(1);
+    const restored = await fontego(["sync", dir, "--restore"]);
+    expect(restored.code).toBe(0);
+    expect(restored.out).toContain("Bringing back the 6 file(s) deleted here");
+    expect(readFileSync(join(dir, "n0.md"), "utf8")).toBe("note 0\n");
+
+    for (const f of gone) rmSync(join(dir, f));
+    expect((await fontego(["sync", dir, "--allow-deletes"])).code).toBe(0);
+    expect((await blobs()).map((e) => e.path)).toEqual(["n6.md", "n7.md"]);
+    rmSync(parent, { recursive: true, force: true });
+  });
+
+  test("watch on a folder that is removed stops (copy_gone), and the workspace keeps its files", async () => {
+    const parent = tempDir("fontego-cli-removed-");
+    const dir = join(parent, "notes");
+    expect((await fontego(["clone", "notes", dir])).code).toBe(0);
+    const watch = Bun.spawn(["bun", MAIN, "watch", dir, "--json"], {
+      env: { ...process.env, ...NO_AGENT, XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home, FONTEGO_URL: "", FONTEGO_TOKEN: "", FONTEGO_INSTANCE: "", FONTEGO_CREDENTIAL_STORE: "file", FONTEGO_BROWSER: "none" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const t0 = Date.now();
+    while (!existsSync(join(dir, ".fontego/lock")) && Date.now() - t0 < 10_000) await Bun.sleep(50);
+    await Bun.sleep(300);
+    rmSync(dir, { recursive: true, force: true });
+    const code = await Promise.race([watch.exited, Bun.sleep(15_000).then(() => "still running")]);
+    if (code === "still running") watch.kill("SIGTERM");
+    expect(code).toBe(1);
+    // One JSON object per line while it watches, then the failure, as every command prints one
+    const out = await new Response(watch.stdout).text();
+    const { error } = JSON.parse(out.slice(out.lastIndexOf('{\n  "error"')));
+    expect(error.code).toBe("copy_gone");
+    expect(error.hint).toContain(`fontego clone notes ${dir}`);
+    expect(existsSync(dir)).toBe(false);
+    const tree = (await s.call(ana.token, "GET", "/v1/workspaces/notes/tree?recursive=1")).data.entries as any[];
+    expect(tree.filter((e) => e.type === "blob").map((e) => e.path)).toEqual(expect.arrayContaining(["README.md", "travel/japan.md"]));
+    rmSync(parent, { recursive: true, force: true });
+  });
+
   test("help for agents is Markdown", async () => {
     const r = await fontego(["help", "--agent"]);
     expect(r.out.startsWith("# Using `fontego` from an agent")).toBe(true);

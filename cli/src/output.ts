@@ -6,7 +6,7 @@ import { agentName } from "./agents.ts";
 import { UsageError } from "./args.ts";
 import { ClientError } from "./client.ts";
 import type { SyncReport } from "./sync/engine.ts";
-import { StateError } from "./sync/state.ts";
+import { CopyGoneError, StateError } from "./sync/state.ts";
 import { LockedError } from "./sync/watch.ts";
 import { colorful, forPerson, writeStderr } from "./terminal.ts";
 
@@ -25,8 +25,9 @@ export const EXIT = {
    */
   unreachable: 6,
   /**
-   * A sync that left something new undone: a file refused for the first time, something that couldn't be read, or
-   * changes that still wait. A file refused before, unchanged, is set aside as before (SyncReport.setAside), not this.
+   * A sync that left something new undone: a file refused for the first time, something that couldn't be read,
+   * changes that still wait, or deletions held back because too many went at once (SyncReport.held, until the person
+   * chooses). A file refused before, unchanged, is set aside as before (SyncReport.setAside), not this.
    */
   partial: 7,
 } as const;
@@ -89,7 +90,7 @@ export const canAsk = (json: boolean, env: NodeJS.ProcessEnv = process.env, tty:
  * Whether a sync round left something new undone, which the next one tries again (the report says what). What stays
  * set aside as before doesn't count: a script or CI can tell "a new file couldn't go up" from "the same .env is there".
  */
-export const incomplete = (r: SyncReport) => r.pending > 0 || r.skipped.length > 0 || r.unreadable.length > 0;
+export const incomplete = (r: SyncReport) => r.pending > 0 || r.skipped.length > 0 || r.unreadable.length > 0 || r.held.length > 0;
 
 export interface Failure {
   code: string;
@@ -108,6 +109,7 @@ export interface Failure {
 export function failureOf(e: unknown, usageHint: string): Failure {
   if (e instanceof UsageError) return { code: "usage", message: e.message, hint: usageHint, exit: EXIT.error, label: "usage" };
   if (e instanceof LockedError) return { code: "locked", message: e.message, hint: "Run it again once the other one is done.", exit: EXIT.error, label: "error" };
+  if (e instanceof CopyGoneError) return { code: "copy_gone", message: e.message, hint: e.hint, exit: EXIT.error, label: "error" };
   if (e instanceof StateError) return { code: "bad_state", message: e.message, hint: e.hint, exit: EXIT.error, label: "error" };
   if (e instanceof ClientError) {
     return { code: e.code, message: e.message, hint: e.hint, details: e.details, exit: exitOf(e.status, e.code, e.details), label: "error" };
