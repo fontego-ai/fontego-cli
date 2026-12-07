@@ -1,6 +1,7 @@
 // Types of the HTTP API (version 1): what the server answers. What requests carry is in schemas.ts.
 
 import type { ExtensionViewPlace } from "./extensions.ts";
+import type { ConversationEvent } from "./conversations.ts";
 import type { WorkspaceIcon } from "./icons.ts";
 import type { PreferenceKey, Preferences } from "./preferences.ts";
 import { ROLES, type Role } from "./schemas.ts";
@@ -450,7 +451,7 @@ export type SettingValue = string | number | boolean | string[];
 export interface SettingEntry {
   key: string;
   /** "beta": the switches and settings of the parts in beta (core's BETA_FEATURES), off until an admin turns them on */
-  group: "general" | "mail" | "sessions" | "workspaces" | "beta";
+  group: "general" | "mail" | "sessions" | "workspaces" | "conversations" | "beta";
   /** A list is of text, such as path patterns */
   type: "string" | "number" | "boolean" | "list";
   description: string;
@@ -1003,7 +1004,7 @@ export interface PeopleEvent {
 }
 
 /** What GET /events sends after ready */
-export type LiveEvent = CommitEvent | PresenceEvent | WorkspacesEvent | PreferencesEvent | PeopleEvent;
+export type LiveEvent = CommitEvent | PresenceEvent | WorkspacesEvent | PreferencesEvent | PeopleEvent | ConversationEvent;
 
 /**
  * The last event of a stream the server closes on purpose: this person opened more streams than they may keep, and

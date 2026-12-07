@@ -2,7 +2,7 @@
 // /v1/events): commits, who is in each workspace when that changes, and changes in the workspaces you see. It
 // connects again by itself when the line drops; a script or an agent can wait on it for the next change.
 
-import { localTime, type ClosedEvent, type CommitEvent, type PresenceEntry, type PresenceEvent, type ReadyEvent, type WorkspacesEvent } from "@fontego/core";
+import { localTime, type ClosedEvent, type CommitEvent, type ConversationEvent, type PresenceEntry, type PresenceEvent, type ReadyEvent, type WorkspacesEvent } from "@fontego/core";
 import { ClientError } from "../client.ts";
 import type { Builtin } from "./command.ts";
 
@@ -35,6 +35,11 @@ export function describeEvent(type: string, data: unknown): string | null {
     const w = data as WorkspacesEvent;
     return `your workspaces changed${w.workspace ? ` (${w.workspace})` : ""}: fontego workspaces`;
   }
+  if (type === "conversation") {
+    const c = data as ConversationEvent;
+    const what = { started: "was opened", message: `got message ${c.messageCount}`, closed: "was closed", reopened: "was opened again", deleted: "was deleted" }[c.change] ?? "changed";
+    return `${c.workspace}  conversation ${c.id} (${c.title}) ${what}${c.change === "deleted" ? "" : `: fontego conversations show ${c.workspace} ${c.id}`}`;
+  }
   // These two say only what to read again
   if (type === "preferences") return "your preferences changed: fontego preferences";
   if (type === "people") return "an account changed (someone new, a name, an email, a photo...): fontego people";
@@ -45,7 +50,7 @@ export function describeEvent(type: string, data: unknown): string | null {
 export const liveCommands: Builtin[] = [
   {
     name: "events",
-    summary: "What happens in your workspaces as it happens: changes, who is in each, and your list; Ctrl+C to stop",
+    summary: "What happens in your workspaces as it happens: changes, who is in each, conversations and your list; Ctrl+C to stop",
     group: "Live",
     async run(rc) {
       const conn = await rc.connect();

@@ -142,7 +142,7 @@ const FILE_FLAG_NAME = /^(photo|edits|file|[a-z][a-z0-9-]*-file)$/;
  * run with `bash -s`, the list a `while read` goes through), so which commands take it is not the server's to say: a
  * value any other command leaves out has to be given.
  */
-const READS_STDIN = new Set(["write", "admin settings set"]);
+const READS_STDIN = new Set(["write", "conversations send", "admin settings set"]);
 /** The most a declared command may send of one file, whatever the server says */
 const MAX_FILE_FLAG = 64 * 1024 * 1024;
 const COMMAND_NAME = /^[a-z][a-z0-9-]*( [a-z][a-z0-9-]*){0,2}$/;
@@ -327,7 +327,8 @@ export async function runCommand(spec: CommandSpec, parsed: Parsed, client: Clie
   const readers = stdinReaders(spec, parsed);
   if (!READS_STDIN.has(spec.name)) {
     const left = (spec.args ?? []).find((a) => readers.includes(a.name));
-    if (left) throw new UsageError(`${left.name} is missing, and this fontego reads stdin only for ${[...READS_STDIN].map((n) => `fontego ${n}`).join(" and ")}: ${usageLine(spec)}`);
+    const which = [...READS_STDIN].map((n) => `fontego ${n}`);
+    if (left) throw new UsageError(`${left.name} is missing, and this fontego reads stdin only for ${which.slice(0, -1).join(", ")} and ${which.at(-1)}: ${usageLine(spec)}`);
   }
   if (readers.length > 1) throw new UsageError(`Only one value can come from stdin, and ${readers.join(" and ")} would: give the others here. ${usageLine(spec)}`);
   // A secret left out is asked for; it lands in parsed, so trying the command again doesn't ask twice.
