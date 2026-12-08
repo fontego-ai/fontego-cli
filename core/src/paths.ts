@@ -286,3 +286,75 @@ export function patternReachesBelow(pattern: string, path: string): boolean {
   }
   return false;
 }
+
+/**
+ * The first of `patterns` that reaches the file at `path`: one the path matches, or, for a symlink, one whose files it
+ * would let in below it (patternReachesBelow). Undefined when none does.
+ */
+export function patternFor(patterns: readonly string[], path: string, symlink = false): string | undefined {
+  return patterns.find((p) => matchPath(p, path) || (symlink && patternReachesBelow(p, path)));
+}
+
+// --- The default lists ---
+//
+// What a workspace protects and rejects unless it has its own lists, as the server's settings `paths.protected` and
+// `paths.rejected` start out. Data an admin may change, never something the server reads anything into. The rejected
+// list is also the floor of every fontego: the files it names are never written on the machine that syncs, whatever a
+// server's rules say (DEFAULT_REJECTED_PATHS).
+
+/**
+ * What instructs everyone's agents, which only a workspace's admins write: their instructions, skills, rules and
+ * commands.
+ */
+export const DEFAULT_PROTECTED_PATHS: readonly string[] = Object.freeze([
+  "**/AGENTS.md",
+  "**/CLAUDE.md",
+  "**/.agents/**",
+  "**/.claude/**",
+  "**/.github/copilot-instructions.md",
+  "**/.github/instructions/**",
+  "**/.opencode/**",
+  "**/.cursor/rules/**",
+]);
+
+/**
+ * The files that make an agent, an editor or a package tool run code or start servers by itself in the folder they
+ * are in: agents' settings with hooks, the MCP server lists of a project, plugins, and the settings of Bun, npm and
+ * Yarn that run a program of the folder's with any command there. Each one as its tool's own documentation gives it.
+ *
+ * - On the server, the default of `paths.rejected`: nobody writes them in a workspace, and sync never hands one out.
+ * - In every fontego, a floor no server can lower: sync never writes one of them on this machine, nor a symlink that
+ *   would lead to one, whatever the server sends (one that isn't to be trusted, or whose rules an admin emptied). It
+ *   stays in the workspace, and `fontego status` says so.
+ *
+ * So a new entry here reaches the server's default and every fontego's floor at once.
+ */
+export const DEFAULT_REJECTED_PATHS: readonly string[] = Object.freeze([
+  // Claude Code's settings (hooks), the MCP server lists of Claude Code and Copilot, VS Code and Cursor, and OpenCode's
+  // settings and plugins
+  "**/.claude/settings*.json",
+  "**/.mcp.json",
+  "**/.vscode/mcp.json",
+  "**/.cursor/mcp.json",
+  "**/opencode.json",
+  "**/opencode.jsonc",
+  "**/.opencode/plugin/**",
+  "**/.opencode/plugins/**",
+  // Codex's and Gemini CLI's project settings (MCP servers, hooks), and Bun's, whose preload runs code with any bun
+  // command in that folder
+  "**/.codex/config.toml",
+  "**/.gemini/settings.json",
+  "**/bunfig.toml",
+  // Cursor's project hooks, Copilot's repository hooks (its CLI and its cloud agent), and the project MCP lists of Roo
+  // Code, Kiro and Amazon Q (two for Amazon Q: the current one and the one before)
+  "**/.cursor/hooks.json",
+  "**/.github/hooks/*.json",
+  "**/.roo/mcp.json",
+  "**/.kiro/settings/mcp.json",
+  "**/.amazonq/mcp.json",
+  "**/.amazonq/default.json",
+  // npm's node-options reach every lifecycle script (`--require ./x.js`), and Yarn runs the binary yarnPath names in
+  // place of its own for any command in that folder
+  "**/.npmrc",
+  "**/.yarnrc.yml",
+]);

@@ -24,6 +24,8 @@ import {
   own,
   reasonOf,
   replaceIf,
+  RunsCodeError,
+  runsCodeHere,
   UnsafePathError,
   scan,
   stillInTheWay,
@@ -66,6 +68,11 @@ export interface SyncReport {
   unreadable: Unreadable[];
   /** Symlinks here that could point outside the folder: not sent (nor their target), and not taken for deleted */
   unsentLinks: Array<{ path: string; reason: string }>;
+  /**
+   * Files here that would make agents or tools run code (runsCodeHere), with the pattern: never sent, nor taken for
+   * deleted, as the ones of the workspace's never come down. Not news, so they don't make a round incomplete.
+   */
+  codeFiles: Array<{ path: string; pattern: string }>;
   /**
    * Files deleted here whose deletion this round held back, because too many went at once (heldDeletions): they stay in
    * the workspace until the person chooses, `fontego sync --allow-deletes` or `--restore`. They make a round incomplete.
@@ -119,6 +126,7 @@ const WHO_DECIDES = new Set(["path_protected"]);
 export function whatItTakes(k: Skipped): string {
   const d = k.down;
   if (!d) return "";
+  if (d.runsCode) return "It stays in the workspace, where fontego read shows it.";
   if (d.ignored) return "It comes down once the ignore rules here no longer leave it out.";
   if (d.blocker) return `It comes down once ${d.blocker.path} is no longer a ${d.blocker.is} here.`;
   if (d.never) return "It stays on the server, and comes down only once it changes there (renamed, say).";
@@ -127,7 +135,7 @@ export function whatItTakes(k: Skipped): string {
 
 /** Why one path failed, in words: our own errors say it; a file system's has its code. */
 function whyNot(e: unknown): string {
-  if (e instanceof UnsafePathError || e instanceof DamagedDownload) return e.message;
+  if (e instanceof UnsafePathError || e instanceof DamagedDownload || e instanceof RunsCodeError) return e.message;
   const code = (e as NodeJS.ErrnoException)?.code;
   if (!code) return reasonOf(e);
   return lasting(e) ? `it can't be written in this folder (${code})` : `it couldn't be written here this time (${code}); it is tried again next round`;
@@ -241,7 +249,7 @@ interface Outgoing {
 }
 
 function emptyReport(): SyncReport {
-  return { head: null, pulled: [], pushed: [], conflicts: [], skipped: [], setAside: [], leftOnServer: [], invalid: [], unreadable: [], unsentLinks: [], held: [], pending: 0, readOnly: false };
+  return { head: null, pulled: [], pushed: [], conflicts: [], skipped: [], setAside: [], leftOnServer: [], invalid: [], unreadable: [], unsentLinks: [], codeFiles: [], held: [], pending: 0, readOnly: false };
 }
 
 /** A round holds deletions back when at least this many files would go at once, and at least half of the copy. */
@@ -567,6 +575,20 @@ export class SyncEngine {
   }
 
   /**
+   * Leaves in the workspace a file of the server's that would make agents or tools here run code (runsCodeHere): sync
+   * never writes one, whatever the server sends. Kept in state.skipped with the pattern, so that status names it, and a
+   * fontego that no longer counts it brings it down. A file of this copy's own at that path stays as it is: scan leaves
+   * it out (codeFiles), so it doesn't go up either.
+   */
+  private keepOut(report: SyncReport, path: string, r: { hash: string; mode: string }, rev: string, pattern: string, before?: Skipped) {
+    const reason = new RunsCodeError(path, pattern).message;
+    const k: Skipped = { hash: r.hash, reason, down: { mode: r.mode, rev, runsCode: pattern } };
+    this.state.skipped[path] = k;
+    // The same version, kept out before: nothing new.
+    noteSkipped(report, path, { reason: `${reason} ${whatItTakes(k)}` }, !!before?.down?.runsCode && before.hash === r.hash);
+  }
+
+  /**
    * Sets aside a file of the server's that can't be written here as things are, in state.skipped, so that status
    * keeps naming it and a later round brings it down: once what is in its way is gone (bringDown looks every round),
    * or, when that isn't known, after a growing wait. A path that can't be here at all waits until it changes there.
@@ -601,6 +623,13 @@ export class SyncEngine {
       // Left on the server by the rules here, it comes once they no longer ignore it (changed here, or by a
       // .fontegoignore that came with the workspace); still ignored, the rule that does it now is the one kept. One
       // that waited for its way to clear and that the rules came to ignore meanwhile stays on the server instead.
+      // A file that would make agents or tools here run code never comes down; one this fontego no longer counts as
+      // such (kept out by an earlier one) is brought down like any other.
+      const pattern = runsCodeHere(path, d.mode);
+      if (pattern) {
+        if (d.runsCode !== pattern) this.keepOut(report, path, { hash: k.hash, mode: d.mode }, d.rev, pattern, k);
+        continue;
+      }
       rules ??= await loadIgnoreRules(this.root);
       const m = await ignoredHere(this.root, rules, path);
       if (m.ignored) {
@@ -647,6 +676,10 @@ export class SyncEngine {
     head: string,
     before?: Skipped,
   ) {
+    // A file that would make agents or tools here run code never comes down, whatever the server sends (and none of
+    // this copy's goes up: scan leaves them out): it stays in the workspace.
+    const pattern = r ? runsCodeHere(path, r.mode) : undefined;
+    if (r && pattern) return this.keepOut(report, path, r, head, pattern, before);
     const s = own(this.state.files, path);
     if (r && !s) {
       // A file this copy doesn't have, which its rules ignore: it stays on the server, as what they ignore here doesn't
@@ -692,6 +725,7 @@ export class SyncEngine {
     report.invalid = scanned.invalid;
     report.unreadable = scanned.unreadable;
     report.unsentLinks = scanned.unsentLinks;
+    report.codeFiles = scanned.codeFiles;
     const local = scanned.files;
     const unsent = new Set(scanned.unsentLinks.map((u) => u.path));
 
@@ -954,6 +988,8 @@ export async function localStatus(root: string, state: SyncState) {
     unreadable: scanned.unreadable,
     /** Symlinks here that could point outside the folder: never sent */
     unsentLinks: scanned.unsentLinks,
+    /** Files here that would make agents or tools run code: never sent (the workspace's never come down) */
+    codeFiles: scanned.codeFiles,
     skipped,
     /**
      * Files of the workspace that the rules here leave on the server, with the rule that does it (none: they no longer

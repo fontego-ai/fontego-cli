@@ -6,6 +6,7 @@ import { agentName } from "./agents.ts";
 import { UsageError } from "./args.ts";
 import { ClientError } from "./client.ts";
 import type { SyncReport } from "./sync/engine.ts";
+import { NotAcceptedError } from "./sync/copies.ts";
 import { CopyGoneError, StateError } from "./sync/state.ts";
 import { LockedError } from "./sync/watch.ts";
 import { colorful, forPerson, writeStderr } from "./terminal.ts";
@@ -17,7 +18,10 @@ export const EXIT = {
   signedOut: 2,
   notFound: 3,
   conflict: 4,
-  /** Not allowed: a role, a token's reach, or the rules of the workspace or the server (exitOf) */
+  /**
+   * Not allowed: a role, a token's reach, or the rules of the workspace or the server (exitOf); or a folder that isn't
+   * one of this machine's synced copies (copy_not_accepted: NotAcceptedError)
+   */
   forbidden: 5,
   /**
    * The server can't be reached, or is too busy to answer now; or the keychain that holds the sign-in isn't open yet
@@ -110,6 +114,7 @@ export function failureOf(e: unknown, usageHint: string): Failure {
   if (e instanceof UsageError) return { code: "usage", message: e.message, hint: usageHint, exit: EXIT.error, label: "usage" };
   if (e instanceof LockedError) return { code: "locked", message: e.message, hint: "Run it again once the other one is done.", exit: EXIT.error, label: "error" };
   if (e instanceof CopyGoneError) return { code: "copy_gone", message: e.message, hint: e.hint, exit: EXIT.error, label: "error" };
+  if (e instanceof NotAcceptedError) return { code: "copy_not_accepted", message: e.message, hint: e.hint, exit: EXIT.forbidden, label: "error" };
   if (e instanceof StateError) return { code: "bad_state", message: e.message, hint: e.hint, exit: EXIT.error, label: "error" };
   if (e instanceof ClientError) {
     return { code: e.code, message: e.message, hint: e.hint, details: e.details, exit: exitOf(e.status, e.code, e.details), label: "error" };

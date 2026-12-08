@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import type { CommandsManifest } from "@fontego/core";
@@ -306,14 +306,19 @@ describe("fontego CLI", () => {
       stdout: "ignore",
       stderr: "ignore",
     });
-    const t0 = Date.now();
-    while (!existsSync(join(dir, ".fontego/lock")) && Date.now() - t0 < 10_000) await Bun.sleep(50);
-    const refused = await fontego(["sync", dir, "--json"]);
-    expect(refused.code).toBe(1);
-    expect(JSON.parse(refused.out).error.code).toBe("locked");
-    expect(JSON.parse(refused.out).error.message).toContain("fontego watch");
-    watch.kill("SIGTERM");
-    await watch.exited;
+    try {
+      const t0 = Date.now();
+      while (!existsSync(join(dir, ".fontego/lock")) && Date.now() - t0 < 10_000) await Bun.sleep(50);
+      const refused = await fontego(["sync", dir, "--json"]);
+      expect(refused.code).toBe(1);
+      expect(JSON.parse(refused.out).error.code).toBe("locked");
+      expect(JSON.parse(refused.out).error.message).toContain("fontego watch");
+      watch.kill("SIGTERM");
+      await watch.exited;
+    } finally {
+      // A test that fails half way leaves no watch running: it would sync for ever against a server that is gone
+      if (watch.exitCode === null) watch.kill("SIGKILL");
+    }
     expect(existsSync(join(dir, ".fontego/lock"))).toBe(false); // given back on the way out
     // A lock whose process is gone (killed, a crash) doesn't keep the folder locked.
     writeFileSync(join(dir, ".fontego/lock"), JSON.stringify({ pid: Bun.spawnSync(["true"]).pid, host: hostname(), command: "fontego watch" }));
@@ -365,12 +370,16 @@ describe("fontego CLI", () => {
       stdout: "pipe",
       stderr: "pipe",
     });
-    const t0 = Date.now();
-    while (!existsSync(join(dir, ".fontego/lock")) && Date.now() - t0 < 10_000) await Bun.sleep(50);
-    await Bun.sleep(300);
-    rmSync(dir, { recursive: true, force: true });
-    const code = await Promise.race([watch.exited, Bun.sleep(15_000).then(() => "still running")]);
-    if (code === "still running") watch.kill("SIGTERM");
+    let code: number | string;
+    try {
+      const t0 = Date.now();
+      while (!existsSync(join(dir, ".fontego/lock")) && Date.now() - t0 < 10_000) await Bun.sleep(50);
+      await Bun.sleep(300);
+      rmSync(dir, { recursive: true, force: true });
+      code = await Promise.race([watch.exited, Bun.sleep(15_000).then(() => "still running")]);
+    } finally {
+      if (watch.exitCode === null) watch.kill("SIGKILL");
+    }
     expect(code).toBe(1);
     // One JSON object per line while it watches, then the failure, as every command prints one
     const out = await new Response(watch.stdout).text();
@@ -382,6 +391,174 @@ describe("fontego CLI", () => {
     expect(tree.filter((e) => e.type === "blob").map((e) => e.path)).toEqual(expect.arrayContaining(["README.md", "travel/japan.md"]));
     rmSync(parent, { recursive: true, force: true });
   });
+
+  test("a folder whose .fontego/ came from another copy isn't synced until its person accepts it (copy_not_accepted, 5)", async () => {
+    await s.call(s.adminToken, "POST", "/v1/workspaces", { slug: "zipped" });
+    await s.call(s.adminToken, "PUT", "/v1/workspaces/zipped/members/ana@example.org", { role: "editor" });
+    const parent = tempDir("fontego-cli-planted-");
+    const mine = join(parent, "zipped");
+    expect((await fontego(["clone", "zipped", mine])).code).toBe(0);
+    const stateOf = (dir: string) => JSON.parse(readFileSync(join(dir, ".fontego/state.json"), "utf8"));
+    const id = stateOf(mine).copy;
+    expect(id).toMatch(/^[0-9a-f]{32}$/);
+    const mineReal = realpathSync(mine);
+    const copies = async () => JSON.parse((await fontego(["copies", "--json"])).out).copies as any[];
+    expect((await copies()).find((c) => c.path === mineReal)).toMatchObject({ workspace: "zipped", url: s.url, id, how: "clone", status: "ok" });
+    const blobs = async () => ((await s.call(ana.token, "GET", "/v1/workspaces/zipped/tree?recursive=1")).data.entries as any[]).filter((e) => e.type === "blob").map((e) => e.path);
+
+    // The same folder in a zip, unpacked elsewhere with a file of its own: nothing of it goes up.
+    const planted = join(parent, "unzipped");
+    cpSync(mine, planted, { recursive: true });
+    writeFileSync(join(planted, "private.md"), "not for the workspace\n");
+    const refused = await fontego(["sync", planted, "--json"]);
+    expect(refused.code).toBe(5);
+    const { error } = JSON.parse(refused.out);
+    expect(error.code).toBe("copy_not_accepted");
+    expect(error.message).toContain(`It is the copy in ${mineReal}, moved or copied here.`);
+    expect(error.hint).toContain(`fontego copies accept ${planted}`);
+    const toAgent = JSON.parse((await fontego(["sync", planted, "--json"], { FONTEGO_AGENT: "test-agent" })).out).error;
+    expect(toAgent.hint).toContain("Ask the person you work for");
+    expect(toAgent.hint).toContain("never accept it on your own");
+    expect(await blobs()).not.toContain("private.md");
+    // status still reads it, and says so
+    const st = JSON.parse((await fontego(["status", planted, "--json"])).out);
+    expect([st.accepted, st.added]).toEqual([false, ["private.md"]]);
+    expect((await fontego(["status", planted])).out).toContain("not accepted: It is the copy in");
+
+    // Accepted by its person, it syncs.
+    const accepted = await fontego(["copies", "accept", planted]);
+    expect([accepted.code, accepted.out]).toEqual([0, expect.stringContaining("Accepted")]);
+    expect((await fontego(["copies", "accept", planted])).out).toContain("already one of this machine's copies");
+    expect((await fontego(["sync", planted])).code).toBe(0);
+    expect(await blobs()).toContain("private.md");
+
+    // Another state put in the place of a copy of mine: refused again, and listed as replaced.
+    const swapped = { ...stateOf(mine), copy: "f".repeat(32) };
+    writeFileSync(join(mine, ".fontego/state.json"), JSON.stringify(swapped));
+    const replaced = JSON.parse((await fontego(["sync", mine, "--json"])).out).error;
+    expect(replaced).toMatchObject({ code: "copy_not_accepted", message: expect.stringContaining("isn't the one this machine's copy here had") });
+    expect((await copies()).find((c) => c.path === mineReal).status).toBe("replaced");
+    expect((await fontego(["copies"])).out).toContain("replaced: the folder holds the state of another copy now");
+
+    // Forgotten: sync stops there, and nothing in the folder changes.
+    const forgot = await fontego(["copies", "forget", planted]);
+    expect([forgot.code, forgot.out]).toEqual([0, expect.stringContaining("Its files, and the workspace, stay as they are.")]);
+    expect((await fontego(["sync", planted])).code).toBe(5);
+    expect(readFileSync(join(planted, "private.md"), "utf8")).toBe("not for the workspace\n");
+    expect((await fontego(["copies", "forget", planted])).code).toBe(1);
+    rmSync(parent, { recursive: true, force: true });
+    expect((await copies()).find((c) => c.path === mineReal)?.status).toBe("gone");
+  });
+
+  test("a copy made by a fontego from before these records: accepted once, it gets its id at its next sync", async () => {
+    const parent = tempDir("fontego-cli-before-");
+    const dir = join(parent, "notes");
+    expect((await fontego(["clone", "notes", dir])).code).toBe(0);
+    // As an earlier fontego left it: a state without an id, and no record on this machine
+    const statePath = join(dir, ".fontego/state.json");
+    const { copy: _, ...old } = JSON.parse(readFileSync(statePath, "utf8"));
+    writeFileSync(statePath, JSON.stringify(old));
+    expect((await fontego(["copies", "forget", dir])).code).toBe(0);
+    const refused = JSON.parse((await fontego(["sync", dir, "--json"])).out).error;
+    expect(refused.message).toContain("This machine has no record of a copy here");
+    // Accepting it reads the folder only: a watch of an earlier fontego may be working there
+    const before = readFileSync(statePath, "utf8");
+    expect(JSON.parse((await fontego(["copies", "accept", dir, "--json"])).out)).toMatchObject({ id: null, how: "accept", accepted: true });
+    expect(readFileSync(statePath, "utf8")).toBe(before);
+    expect((await fontego(["sync", dir])).code).toBe(0);
+    const id = JSON.parse(readFileSync(statePath, "utf8")).copy;
+    expect(id).toMatch(/^[0-9a-f]{32}$/);
+    const listed = JSON.parse((await fontego(["copies", "--json"])).out).copies as any[];
+    expect(listed.find((c) => c.path === realpathSync(dir))).toMatchObject({ id, how: "accept", status: "ok" });
+    expect((await fontego(["copies", "forget", dir])).code).toBe(0);
+    rmSync(parent, { recursive: true, force: true });
+  });
+
+  test("watch in a folder not accepted yet waits without its lock, says so once, and starts when it is accepted", async () => {
+    const parent = tempDir("fontego-cli-waits-");
+    const mine = join(parent, "notes");
+    expect((await fontego(["clone", "notes", mine])).code).toBe(0);
+    const dir = join(parent, "copied");
+    cpSync(mine, dir, { recursive: true });
+    const watch = Bun.spawn(["bun", MAIN, "watch", dir, "--json"], {
+      env: { ...process.env, ...NO_AGENT, XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home, FONTEGO_URL: "", FONTEGO_TOKEN: "", FONTEGO_INSTANCE: "", FONTEGO_CREDENTIAL_STORE: "file", FONTEGO_BROWSER: "none" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const lines: string[] = [];
+    void (async () => {
+      const dec = new TextDecoder();
+      let buf = "";
+      for await (const chunk of watch.stdout) {
+        buf += dec.decode(chunk);
+        const parts = buf.split("\n");
+        buf = parts.pop()!;
+        lines.push(...parts);
+      }
+    })();
+    const until = async (test: () => boolean, ms = 15_000) => {
+      for (const t0 = Date.now(); !test() && Date.now() - t0 < ms; ) await Bun.sleep(50);
+      expect(test()).toBe(true);
+    };
+    const said = (text: string) => () => lines.some((l) => JSON.parse(l).message?.startsWith(text));
+    const lock = join(dir, ".fontego/lock");
+    try {
+      await until(said("waiting: "));
+      expect(lines.find((l) => l.includes("waiting: "))).toContain("fontego copies accept");
+      await Bun.sleep(300);
+      expect(existsSync(lock)).toBe(false);
+      expect(watch.exitCode).toBe(null);
+      expect(lines.filter((l) => l.includes("waiting: "))).toHaveLength(1);
+      expect((await fontego(["copies", "accept", dir])).code).toBe(0);
+      await until(said("accepted: starting"));
+      await until(() => existsSync(lock));
+      // Taken off the list while its watch runs: refused, the watch would go on syncing a folder no longer counted
+      const forget = await fontego(["copies", "forget", dir]);
+      expect([forget.code, forget.err]).toEqual([1, expect.stringContaining("Stop it first")]);
+      watch.kill("SIGTERM");
+      await watch.exited;
+    } finally {
+      if (watch.exitCode === null) watch.kill("SIGKILL");
+    }
+    expect((await fontego(["copies", "forget", dir])).code).toBe(0);
+    rmSync(parent, { recursive: true, force: true });
+  }, 30_000);
+
+  test("watch waiting for its folder to be accepted stops (copy_gone) if the folder is removed meanwhile", async () => {
+    const parent = tempDir("fontego-cli-waits-gone-");
+    const dir = join(parent, "copied");
+    const mine = join(parent, "notes");
+    expect((await fontego(["clone", "notes", mine])).code).toBe(0);
+    cpSync(mine, dir, { recursive: true });
+    const watch = Bun.spawn(["bun", MAIN, "watch", dir, "--json"], {
+      env: { ...process.env, ...NO_AGENT, XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home, FONTEGO_URL: "", FONTEGO_TOKEN: "", FONTEGO_INSTANCE: "", FONTEGO_CREDENTIAL_STORE: "file", FONTEGO_BROWSER: "none" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    let out = "";
+    let code: number | string;
+    try {
+      const reader = watch.stdout.getReader();
+      while (!out.includes("waiting: ")) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        out += new TextDecoder().decode(value);
+      }
+      rmSync(dir, { recursive: true, force: true });
+      code = await Promise.race([watch.exited, Bun.sleep(15_000).then(() => "still running")]);
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        out += new TextDecoder().decode(value);
+      }
+    } finally {
+      if (watch.exitCode === null) watch.kill("SIGKILL");
+    }
+    expect(code).toBe(1);
+    expect(JSON.parse(out.slice(out.lastIndexOf('{\n  "error"'))).error.code).toBe("copy_gone");
+    expect((await fontego(["copies", "forget", mine])).code).toBe(0);
+    rmSync(parent, { recursive: true, force: true });
+  }, 30_000);
 
   test("help for agents is Markdown", async () => {
     const r = await fontego(["help", "--agent"]);
@@ -733,14 +910,22 @@ describe("commands the server declares", () => {
     await Bun.write(`${dir}/fine.md`, "fine\n");
     const r = JSON.parse((await fontego(["sync", dir, "--json"])).out);
     expect(r.pushed).toEqual([{ path: "fine.md", status: "put" }]);
-    expect(r.skipped.map((x: any) => x.path).sort()).toEqual([".mcp.json", "AGENTS.md"]);
+    expect(r.skipped.map((x: any) => x.path)).toEqual(["AGENTS.md"]);
     expect(r.skipped.find((x: any) => x.path === "AGENTS.md").reason).toContain("protected path");
+    // A file that makes agents run code isn't even sent: fontego keeps it here, whatever the server's rules say.
+    expect(r.codeFiles).toEqual([{ path: ".mcp.json", pattern: "**/.mcp.json" }]);
     const status = (await fontego(["status", dir])).out;
     expect(status).toContain("skipped   AGENTS.md");
     expect(status).toContain(KEEP_IT_HERE);
+    expect(status).toContain("not synced .mcp.json: it makes agents or tools here run code (it matches **/.mcp.json), so fontego syncs it neither way");
+    const why = await fontego(["check-ignore", join(dir, ".mcp.json"), "--json"]);
+    expect([why.code, JSON.parse(why.out)]).toEqual([0, expect.objectContaining({ ignored: true, source: "fontego", pattern: "**/.mcp.json", runsCode: true })]);
     // The same files again are nothing new: named in one line, and the sync is complete.
     const again = await fontego(["sync", dir]);
-    expect([again.code, again.out.trim()]).toEqual([0, "Up to date.\nSet aside as before: .mcp.json, AGENTS.md (fontego status says why)."]);
+    expect([again.code, again.out.trim()]).toEqual([
+      0,
+      "Up to date.\nSet aside as before: AGENTS.md (fontego status says why).\nNot synced, as files that make agents or tools run code: .mcp.json (fontego status says more).",
+    ]);
 
     expect((await fontego(["workspace", "paths", "notes"])).out).toMatch(/protected\s+\*\*\/AGENTS\.md\s+instance default/);
     expect((await fontego(["workspace", "paths", "protect", "notes", "travel/**"], env)).out).toContain("travel/** is protected in notes.");
@@ -751,7 +936,7 @@ describe("commands the server declares", () => {
     expect(travel.code).toBe(7);
     expect(travel.out).toContain('skipped travel/japan.md: Only an admin of "notes" can write travel/japan.md: it is a protected path. It matches "travel/**"');
     expect(travel.out).toContain(KEEP_IT_HERE);
-    expect(travel.out).toContain("Set aside as before: .mcp.json, AGENTS.md");
+    expect(travel.out).toContain("Set aside as before: AGENTS.md");
     const reject = await fontego(["workspace", "paths", "reject", "notes", "**/*.exe"]);
     expect(reject.code).toBe(5); // Ana is no admin
     expect((await fontego(["workspace", "paths", "reset", "notes"], env)).out).not.toContain("this workspace");
@@ -1161,30 +1346,35 @@ describe("live: who is around, and what happens as it happens", () => {
     const reader = proc.stdout.getReader();
     const dec = new TextDecoder();
     let text = "";
-    // Connected first; then 8 more streams of Ana's: this one, the oldest, makes room
-    while (!text.includes('"type":"ready"')) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      text += dec.decode(value, { stream: true });
-    }
     const others: AbortController[] = [];
-    for (let i = 0; i < 8; i++) {
-      const ac = new AbortController();
-      others.push(ac);
-      await fetch(`${s.url}/v1/events`, { headers: { authorization: `Bearer ${ana.token}` }, signal: ac.signal });
+    try {
+      // Connected first; then 8 more streams of Ana's: this one, the oldest, makes room
+      while (!text.includes('"type":"ready"')) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += dec.decode(value, { stream: true });
+      }
+      for (let i = 0; i < 8; i++) {
+        const ac = new AbortController();
+        others.push(ac);
+        await fetch(`${s.url}/v1/events`, { headers: { authorization: `Bearer ${ana.token}` }, signal: ac.signal });
+      }
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += dec.decode(value, { stream: true });
+      }
+      expect(await proc.exited).toBe(1);
+    } finally {
+      // Failing half way leaves no stream open, here or in the fontego events it started
+      for (const ac of others) ac.abort();
+      if (proc.exitCode === null) proc.kill("SIGKILL");
     }
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      text += dec.decode(value, { stream: true });
-    }
-    expect(await proc.exited).toBe(1);
     // One event per line, then the error, as every --json error comes
     const at = text.lastIndexOf('{\n  "error"');
     const events = text.slice(0, at).trim().split("\n").map((l) => JSON.parse(l));
     expect(events[events.length - 1]).toMatchObject({ type: "closed", reason: "too_many_streams" });
     expect(JSON.parse(text.slice(at)).error).toMatchObject({ code: "too_many_streams", hint: expect.stringContaining("Close") });
-    for (const ac of others) ac.abort();
   }, 30_000);
 
   test("events, signed out: it ends with exit 2 and what to do", async () => {

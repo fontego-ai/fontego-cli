@@ -1,18 +1,21 @@
-import { localDateTime, localTime, MAX_DELETE_PATHS } from "@fontego/core";
+import { localDate, localDateTime, localTime, MAX_DELETE_PATHS } from "@fontego/core";
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname, relative, resolve, sep } from "node:path";
 import { UsageError, type UsageArg } from "../args.ts";
 import { quote } from "../ask.ts";
 import { ClientError } from "../client.ts";
-import { KEYCHAIN_UNAVAILABLE } from "../config.ts";
+import { instanceByUrl, KEYCHAIN_UNAVAILABLE } from "../config.ts";
 import type { Connection } from "../connect.ts";
+import { choose } from "../picker.ts";
+import { bindCopy, forgetRecord, listRecords, NotAcceptedError, recordOf, saveRecord, verdict, type CopyRecord } from "../sync/copies.ts";
 import { localStatus, ruleText, SyncEngine, whatItTakes, type EngineOptions, type SyncReport } from "../sync/engine.ts";
 import { loadIgnoreRules, type IgnoreMatch } from "../sync/ignore.ts";
-import { isConflictCopy, own, scan } from "../sync/local.ts";
-import { findRoot, loadState, newState, saveState, statePath, type IgnoreRule } from "../sync/state.ts";
-import { acquireLock, Watcher } from "../sync/watch.ts";
-import { EXIT, incomplete } from "../output.ts";
+import { isConflictCopy, own, runsCodeHere, scan } from "../sync/local.ts";
+import { CopyGoneError, findRoot, loadState, newState, saveState, statePath, type IgnoreRule, type SyncState } from "../sync/state.ts";
+import { acquireLock, LockedError, Watcher } from "../sync/watch.ts";
+import { canAsk, EXIT, incomplete } from "../output.ts";
+import { formatTable, terminalWidth } from "../table.ts";
 import type { Builtin, RunContext } from "./command.ts";
 
 export function describeReport(r: SyncReport): string[] {
@@ -112,6 +115,21 @@ export function setAsideLine(r: SyncReport): string | null {
   return `Set aside as before: ${names.join(", ")}${more ? ` and ${more} more` : ""} (fontego status says why).`;
 }
 
+/**
+ * The files here that sync leaves out because they would make agents or tools run code, in one line (fontego sync; the
+ * workspace's own are set aside, so setAsideLine says them).
+ */
+export function codeFilesLine(r: SyncReport): string | null {
+  if (!r.codeFiles.length) return null;
+  const names = r.codeFiles.slice(0, 5).map((c) => c.path);
+  const more = r.codeFiles.length - names.length;
+  return `Not synced, as files that make agents or tools run code: ${names.join(", ")}${more ? ` and ${more} more` : ""} (fontego status says more).`;
+}
+
+/** What status says of a file here that sync leaves out because it would make agents or tools run code. */
+const codeFileLine = (c: { path: string; pattern: string }) =>
+  `not synced ${c.path}: it makes agents or tools here run code (it matches ${c.pattern}), so fontego syncs it neither way`;
+
 /** The synced folder a command works on. */
 function rootOf(dirArg: string | undefined): string {
   const notes: string[] = [];
@@ -131,14 +149,61 @@ async function folder(dirArg: string | undefined) {
 }
 
 /**
- * The synced folder a command changes, with its lock taken before its state is read (so no other fontego changes it
- * meanwhile), and a sync engine signed in to its instance. `release` gives the lock back.
+ * The copy of this machine's in a folder whose state is `state` (copies.ts): its record. One this machine didn't make
+ * nor accept is accepted by its person, if one is at the terminal and says so; otherwise it is a NotAcceptedError,
+ * whose hint says how to accept it.
  */
-async function lockedFolder(rc: RunContext, dirArg: string | undefined, command: string, opts: EngineOptions = {}) {
+async function acceptedCopy(rc: RunContext, root: string, state: SyncState): Promise<CopyRecord> {
+  const v = verdict(root, state);
+  if (v.accepted) return v.record;
+  if (!canAsk(rc.json)) throw new NotAcceptedError(root, state, v.why);
+  console.error(`${root} isn't one of this machine's synced copies. ${v.why}`);
+  console.error(`Syncing it sends what it holds to "${state.workspace}" on ${state.url}, and brings that workspace here.`);
+  const answer = await choose(`Is it your copy of "${state.workspace}"?`, [
+    { value: "yes", label: "accept it as my copy, and sync it" },
+    { value: "no", label: "leave it alone" },
+  ]);
+  if (answer.value !== "yes") throw new NotAcceptedError(root, state, v.why);
+  return saveRecord(root, state, "accept");
+}
+
+/** How often a watch waiting for its folder to be accepted looks again: one small file read. */
+const ACCEPT_POLL_MS = 3000;
+
+/**
+ * A watch nobody can ask (a service, an agent, --json) in a folder not accepted yet waits for it, saying so once, before
+ * it takes the folder's lock: a fontego service from before keeps running, and starts syncing once its person accepts
+ * the copy, instead of failing over and over.
+ */
+async function untilAccepted(rc: RunContext, root: string, log: (line: string) => void) {
+  if (canAsk(rc.json)) return; // asked under the lock
+  const state = await loadState(root);
+  let v = verdict(root, state);
+  if (v.accepted) return;
+  const e = new NotAcceptedError(root, state, v.why);
+  log(`waiting: ${e.message} It starts by itself once accepted. ${e.hint}`);
+  while (!v.accepted) {
+    await new Promise((r) => setTimeout(r, ACCEPT_POLL_MS));
+    // Removed while it waits: it stops, as a watch does when its copy goes (copy_gone)
+    if (!existsSync(statePath(root))) throw new CopyGoneError(root, state.workspace);
+    v = verdict(root, state);
+  }
+  log("accepted: starting");
+}
+
+/**
+ * The synced folder a command changes, with its lock taken before its state is read (so no other fontego changes it
+ * meanwhile), and a sync engine signed in to its instance. Only in a copy of this machine's (acceptedCopy), bound to
+ * its record (bindCopy); `waiting`, for a watch, waits for one not accepted yet (untilAccepted). `release` gives the
+ * lock back.
+ */
+async function lockedFolder(rc: RunContext, dirArg: string | undefined, command: string, opts: EngineOptions = {}, waiting?: (line: string) => void) {
   const root = rootOf(dirArg);
+  if (waiting) await untilAccepted(rc, root, waiting);
   const release = await acquireLock(root, command);
   try {
     const state = await loadState(root);
+    await bindCopy(root, state, await acceptedCopy(rc, root, state));
     const conn = await rc.connect({ folderUrl: state.url });
     return { root, state, release, conn, client: conn.client, engine: new SyncEngine(root, conn.client, state, opts) };
   } catch (e) {
@@ -151,13 +216,15 @@ async function lockedFolder(rc: RunContext, dirArg: string | undefined, command:
  * The first round of clone and link, under the folder's lock: checked again once the lock is held, so of two at once
  * the second finds the folder already synced instead of starting it over.
  */
-async function firstSync({ client, url }: Connection, workspace: string, dir: string, command: string) {
+async function firstSync({ client, url }: Connection, workspace: string, dir: string, how: "clone" | "link") {
   const [info, me] = await Promise.all([client.workspace(workspace), client.me()]);
   await mkdir(dir, { recursive: true });
-  const release = await acquireLock(dir, command);
+  const release = await acquireLock(dir, `fontego ${how}`);
   try {
-    if (existsSync(statePath(dir))) throw alreadySynced(dir, (await loadState(dir)).workspace);
+    if (existsSync(statePath(dir))) throw alreadySynced(dir, await loadState(dir));
     const state = newState(url, workspace, me.user.name || me.user.email.split("@")[0]!);
+    // This machine's record first: the copy is one of its own from its first state on.
+    saveRecord(dir, state, how);
     await saveState(dir, state);
     const report = await new SyncEngine(dir, client, state).sync();
     return { role: info.role, report };
@@ -166,8 +233,14 @@ async function firstSync({ client, url }: Connection, workspace: string, dir: st
   }
 }
 
-const alreadySynced = (root: string, workspace: string) =>
-  new UsageError(`${root} is already synced with "${workspace}". If a link there stopped halfway, carry on with: fontego sync ${root}`);
+function alreadySynced(root: string, state: SyncState) {
+  if (!verdict(root, state).accepted) {
+    return new UsageError(
+      `${root} already has the state of a synced copy of "${state.workspace}" on ${state.url}, which isn't one of this machine's copies. If it is yours: fontego copies accept ${quote(root)}. If not, remove its .fontego folder first.`,
+    );
+  }
+  return new UsageError(`${root} is already synced with "${state.workspace}". If a link there stopped halfway, carry on with: fontego sync ${quote(root)}`);
+}
 
 const DIR = { name: "DIR", optional: true } as const;
 
@@ -195,7 +268,7 @@ export const folderCommands: Builtin[] = [
       const ws = parsed.args.WORKSPACE!;
       const dir = resolve(parsed.args.DIR ?? ws);
       if (existsSync(dir) && readdirSync(dir).length > 0) throw new UsageError(`${dir} is not empty. Clone into a new or empty folder.`);
-      const { role, report } = await firstSync(conn, ws, dir, "fontego clone");
+      const { role, report } = await firstSync(conn, ws, dir, "clone");
       if (incomplete(report)) process.exitCode = EXIT.partial;
       print({ dir, workspace: ws, role, complete: !incomplete(report), ...report }, () =>
         [`Cloned ${ws} into ${dir} (${report.pulled.length} file(s), you are ${role}).`, ...describeSyncIssues(report), `Keep it in sync with: fontego watch ${dir}`].join("\n"),
@@ -213,8 +286,8 @@ export const folderCommands: Builtin[] = [
       const dir = resolve(parsed.args.DIR ?? ".");
       if (!existsSync(dir)) throw new UsageError(`${dir} doesn't exist.`);
       const existing = findRoot(dir);
-      if (existing) throw alreadySynced(existing, (await loadState(existing)).workspace);
-      const { role, report } = await firstSync(conn, ws, dir, "fontego link");
+      if (existing) throw alreadySynced(existing, await loadState(existing));
+      const { role, report } = await firstSync(conn, ws, dir, "link");
       if (incomplete(report)) process.exitCode = EXIT.partial;
       print({ dir, workspace: ws, role, complete: !incomplete(report), ...report }, () =>
         [
@@ -236,13 +309,17 @@ export const folderCommands: Builtin[] = [
       const st = await localStatus(root, state);
       // A file in the workspace that the rules match keeps syncing; say so, and how to take it out.
       const trackedIgnored = st.trackedIgnored.map((t) => ({ ...t, hash: own(state.files, t.path)?.hash ?? null }));
-      rc.print({ root, workspace: state.workspace, head: state.head, ...st, trackedIgnored }, () => {
+      // Whether sync and watch run here: a state this machine didn't make, nor its person accepted, is only read.
+      const v = verdict(root, state);
+      const notAccepted = v.accepted ? null : new NotAcceptedError(root, state, v.why);
+      rc.print({ root, workspace: state.workspace, head: state.head, accepted: v.accepted, ...(v.accepted ? {} : { notAccepted: v.why }), ...st, trackedIgnored }, () => {
         const lines = [
           ...st.added.map((p) => `new       ${p}`),
           ...st.modified.map((p) => `modified  ${p}`),
           ...st.deleted.map((p) => `deleted   ${p}`),
           ...st.unreadable.map((u) => `unreadable ${u.path} (${u.reason}): left as it was, nothing in it counts as deleted`),
           ...st.unsentLinks.map((l) => `not sent  ${l.path}: ${l.reason}`),
+          ...st.codeFiles.map(codeFileLine),
           ...Object.entries(st.skipped).map(([p, s]) =>
             s.down
               ? `skipped   ${p}: ${s.reason} ${whatItTakes(s)}`
@@ -260,7 +337,8 @@ export const folderCommands: Builtin[] = [
           st.ignored.length && !rc.parsed.flags.ignored
             ? [`${st.ignored.length} ignored here (fontego status --ignored lists them; fontego check-ignore PATH says why).`]
             : [];
-        return [`${state.workspace} in ${root}`, lines.length ? lines.join("\n") : "Nothing to send.", ...heldLines(root, st.held), ...refused, ...notes, ...rulesNotRead, ...ignored].join("\n");
+        const accept = notAccepted ? [`not accepted: ${v.accepted ? "" : v.why} sync and watch won't run here until it is. ${notAccepted.hint}`] : [];
+        return [`${state.workspace} in ${root}`, ...accept, lines.length ? lines.join("\n") : "Nothing to send.", ...heldLines(root, st.held), ...refused, ...notes, ...rulesNotRead, ...ignored].join("\n");
       });
     },
   },
@@ -277,10 +355,21 @@ export const folderCommands: Builtin[] = [
       const rel = relative(root, abs).split(sep).join("/");
       if (!rel || rel.startsWith("..")) throw new UsageError(`Give a path inside ${root}.`);
       let isDir = given.endsWith("/");
+      let isLink = false;
       try {
-        isDir ||= lstatSync(abs).isDirectory();
+        const st = lstatSync(abs);
+        isDir ||= st.isDirectory();
+        isLink = st.isSymbolicLink();
       } catch {
         // it doesn't exist (yet): check it as a file, or a folder with a trailing /
+      }
+      // Before any rule: a file that would make agents or tools here run code never syncs, whatever the rules say.
+      const runsCode = runsCodeHere(rel.normalize("NFC"), isLink ? "120000" : "100644");
+      if (runsCode) {
+        rc.print({ path: rel, folder: isDir, ignored: true, source: "fontego", pattern: runsCode, runsCode: true }, () =>
+          [`fontego:${runsCode}\t${rel}`, `${rel} would make agents or tools here run code, so fontego syncs it neither way, whatever the ignore rules or the server's rules say.`].join("\n"),
+        );
+        return;
       }
       const state = await loadState(root);
       const rules = await loadIgnoreRules(root);
@@ -323,7 +412,7 @@ export const folderCommands: Builtin[] = [
         const r = await engine.sync();
         const restoring = restore ? [restored.length ? `Bringing back the ${restored.length} file(s) deleted here that the workspace still has.` : "Nothing deleted here to bring back."] : [];
         rc.print({ root, complete: !incomplete(r), ...(restore ? { restored } : {}), ...r }, () =>
-          [...restoring, describeReport(r).join("\n") || "Up to date.", ...heldLines(root, r.held), setAsideLine(r)].filter((l) => l !== null).join("\n"),
+          [...restoring, describeReport(r).join("\n") || "Up to date.", ...heldLines(root, r.held), setAsideLine(r), codeFilesLine(r)].filter((l) => l !== null).join("\n"),
         );
         if (incomplete(r)) process.exitCode = EXIT.partial;
       } finally {
@@ -337,9 +426,9 @@ export const folderCommands: Builtin[] = [
     group: FOLDERS,
     args: [DIR],
     async run(rc) {
-      const { root, state, engine, client, conn, release } = await lockedFolder(rc, rc.parsed.args.DIR, "fontego watch");
       const log = (line: string) =>
         rc.json ? console.log(JSON.stringify({ at: new Date().toISOString(), message: line })) : console.log(`${localTime()}  ${line}`);
+      const { root, state, engine, client, conn, release } = await lockedFolder(rc, rc.parsed.args.DIR, "fontego watch", {}, log);
       let lastError = "";
       // Deletions held back are said once, and again only when what is held changes.
       let lastHeld = "";
@@ -404,4 +493,95 @@ export const folderCommands: Builtin[] = [
       rc.print({ root, conflicts: copies }, () => (copies.length ? copies.join("\n") : "No conflict copies."));
     },
   },
+  ...copyCommands(),
 ];
+
+/** Where a recorded copy stands: its folder still is that copy, it is gone, or another state is there now. */
+async function copyStatus(r: CopyRecord): Promise<"ok" | "gone" | "replaced"> {
+  if (!existsSync(statePath(r.path))) return "gone";
+  try {
+    return verdict(r.path, await loadState(r.path)).accepted ? "ok" : "replaced";
+  } catch {
+    return "replaced";
+  }
+}
+
+/** `fontego copies`: this machine's synced copies, the folders sync and watch run in (copies.ts). */
+function copyCommands(): Builtin[] {
+  const label = (url: string) => instanceByUrl(url)?.alias ?? url;
+  return [
+    {
+      name: "copies",
+      summary: "This machine's synced copies: the folders sync and watch run in (works offline)",
+      group: FOLDERS,
+      async run({ print }) {
+        const rows = await Promise.all(listRecords().map(async (r) => ({ ...r, status: await copyStatus(r) })));
+        print({ copies: rows }, () => {
+          if (!rows.length) return "No synced copies on this machine yet. Make one with: fontego clone WORKSPACE [DIR]";
+          const cells = rows.map((r) => [r.path, r.workspace, label(r.url), localDate(r.since), r.status]);
+          const notes = [
+            ...(rows.some((r) => r.status === "gone") ? ["gone: the folder, or its .fontego/, isn't there any more; fontego copies forget DIR takes it off the list."] : []),
+            ...(rows.some((r) => r.status === "replaced")
+              ? ["replaced: the folder holds the state of another copy now; sync won't run there until it is accepted (fontego copies accept DIR)."]
+              : []),
+          ];
+          return [formatTable(["FOLDER", "WORKSPACE", "ON", "SINCE", "STATUS"], cells, { width: terminalWidth() }), ...notes].join("\n");
+        });
+      },
+    },
+    {
+      name: "copies accept",
+      summary: "Accept a folder (default: this one) as your synced copy, so sync and watch run there: one fontego didn't make on this machine, or made before it kept a record",
+      group: FOLDERS,
+      args: [DIR],
+      async run({ parsed, print }) {
+        const root = rootOf(parsed.args.DIR);
+        const state = await loadState(root);
+        const known = instanceByUrl(state.url);
+        const signIn = known ? [] : [`This machine isn't signed in to ${state.url} yet: fontego login ${state.url}`];
+        const v = verdict(root, state);
+        if (v.accepted) {
+          print({ ...v.record, accepted: true, already: true }, () =>
+            [`${root} is already one of this machine's copies, of "${state.workspace}" on ${label(state.url)}.`, ...signIn].join("\n"),
+          );
+          return;
+        }
+        const record = saveRecord(root, state, "accept");
+        print({ ...record, accepted: true, already: false }, () =>
+          [`Accepted ${root} as your copy of "${state.workspace}" on ${label(state.url)}: fontego sync and watch run there now.`, ...signIn].join("\n"),
+        );
+      },
+    },
+    {
+      name: "copies forget",
+      summary: "Take a folder (default: this one) off this machine's copies: sync and watch stop running there until it is accepted again. Nothing in it, nor in the workspace, changes",
+      group: FOLDERS,
+      args: [DIR],
+      async run({ parsed, print }) {
+        const given = resolve(parsed.args.DIR ?? ".");
+        const root = existsSync(given) ? (findRoot(given) ?? given) : given;
+        // A copy whose folder is gone is found by the path it had.
+        const record = recordOf(root) ?? listRecords().find((r) => r.path === root);
+        if (!record) throw new UsageError(`${root} isn't one of this machine's copies (fontego copies lists them).`);
+        // Never under a fontego working there: a watch would carry on syncing a folder this machine no longer counts.
+        let release: (() => Promise<void>) | null = null;
+        if (existsSync(statePath(record.path))) {
+          try {
+            release = await acquireLock(record.path, "fontego copies forget");
+          } catch (e) {
+            if (!(e instanceof LockedError)) throw e;
+            throw new UsageError(`${e.message.split(". ")[0]}. Stop it first (a fontego watch there, say), then forget the copy.`);
+          }
+        }
+        try {
+          forgetRecord(record);
+        } finally {
+          await release?.();
+        }
+        print({ forgot: record.path, workspace: record.workspace, url: record.url }, () =>
+          `Forgot ${record.path}: fontego sync and watch won't run there until it is accepted again (fontego copies accept). Its files, and the workspace, stay as they are.`,
+        );
+      },
+    },
+  ];
+}

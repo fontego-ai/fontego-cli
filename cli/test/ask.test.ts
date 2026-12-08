@@ -5,6 +5,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
+import { newState, saveState } from "../src/sync/state.ts";
 import { startTestServer, tempDir, type TestServer } from "./server.ts";
 
 const MAIN = join(import.meta.dir, "../src/main.ts");
@@ -122,6 +123,27 @@ describe.skipIf(process.platform !== "linux")("at a terminal, a person picks wha
     expect(r.shown).toContain("Same as: fontego use here");
     expect(r.shown).toContain("Commands go to here");
   });
+
+  test("a folder that isn't one of this machine's copies: its person is asked first, and only a yes syncs it", async () => {
+    const dir = tempDir("fontego-ask-planted-");
+    await saveState(dir, newState(s.url, "notes", "Someone else"));
+    const no = await inTerminal(["sync", dir], [["Is it your copy", `${DOWN}\r`]]);
+    expect([no.steps, no.code]).toEqual([1, 5]);
+    expect(no.shown).toContain("isn't one of this machine's synced copies");
+    expect(no.shown).toContain(`fontego copies accept ${dir}`);
+    const yes = await inTerminal(["sync", dir], [["Is it your copy", "\r"]]);
+    expect([yes.steps, yes.code]).toEqual([1, 0]);
+    // Accepted for good: never asked again
+    const again = await inTerminal(["sync", dir], []);
+    expect(again.code).toBe(0);
+    expect(again.shown).not.toContain("Is it your copy");
+    // An agent on a terminal is never asked
+    const other = tempDir("fontego-ask-planted-");
+    await saveState(other, newState(s.url, "notes", "Someone else"));
+    const agent = await inTerminal(["sync", other], [], { CLAUDECODE: "1" });
+    expect([agent.code, agent.shown]).toEqual([5, expect.stringContaining("Ask the person you work for")]);
+    for (const d of [dir, other]) rmSync(d, { recursive: true, force: true });
+  }, 30_000);
 
   test("an agent on a terminal is never asked: it gets the usage line", async () => {
     const r = await inTerminal(["members", "set", "notes"], [], { CLAUDECODE: "1" });
