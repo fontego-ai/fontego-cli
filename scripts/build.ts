@@ -8,14 +8,15 @@
 // dist/npm/       fontego (a small launcher, what `npm i -g fontego` installs) and @fontego/cli-<os>-<arch> (one
 //                 executable each, for npm to pick by its os and cpu fields). `npm publish` each folder, launcher last.
 //
-// Bun cross-compiles every system from any of them. macOS: the arm64 executable is signed ad hoc (by Bun), the x64 one
-// isn't signed (macho.ts says why); neither is notarized, which takes building on a Mac with Apple's tools.
+// Bun cross-compiles every system from any of them. macOS: the arm64 executable is signed ad hoc (by Bun, with its
+// page hashes written again here), the x64 one isn't signed (macho.ts says why); neither is notarized, which takes
+// Apple's tools and a paid Apple developer account.
 
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { codeSignature, stripSignature } from "./macho.ts";
+import { badPages, codeSignature, rehashPages, stripSignature } from "./macho.ts";
 import { releaseFile, TARGETS, type Target } from "./targets.ts";
 
 /**
@@ -52,9 +53,14 @@ for (const t of targets) {
   if (build.exitCode !== 0) throw new Error(`Building ${t.id} failed:\n${build.stderr.toString()}`);
   if (t.os === "darwin") {
     const bytes = readFileSync(dest);
-    // macOS on arm64 runs only signed programs: Bun signs this one ad hoc. On x64 the signature Bun leaves is its
-    // runtime's, which no longer matches, so it goes.
-    if (t.cpu === "arm64" && !codeSignature(bytes)?.adhoc) throw new Error(`${t.id}: Bun didn't sign it ad hoc, and an arm64 Mac won't run it unsigned`);
+    // macOS on arm64 runs only signed programs: Bun signs this one ad hoc, with one page's hash wrong (macho.ts). On
+    // x64 the signature Bun leaves is its runtime's, which no longer matches, so it goes.
+    if (t.cpu === "arm64") {
+      if (!codeSignature(bytes)?.adhoc) throw new Error(`${t.id}: Bun didn't sign it ad hoc, and an arm64 Mac won't run it unsigned`);
+      const signed = rehashPages(bytes);
+      if (badPages(signed).length) throw new Error(`${t.id}: its signature still has pages that don't match`);
+      writeFileSync(dest, signed);
+    }
     if (t.cpu === "x64") writeFileSync(dest, stripSignature(bytes));
   }
   sums.push(`${createHash("sha256").update(readFileSync(dest)).digest("hex")}  ${file}`);

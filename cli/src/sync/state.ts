@@ -195,7 +195,13 @@ const validSender = (b: unknown) => {
   return !!o && typeof o === "object" && typeof o.credential === "string" && (o.role === null || typeof o.role === "string");
 };
 
-export async function saveState(root: string, state: SyncState) {
+/**
+ * Writes the state file. `unless`: what this process wrote there last (the text it returned); the same state isn't
+ * written again, so a round that changed nothing leaves the folder as it was. Returns what is in the file now.
+ */
+export async function saveState(root: string, state: SyncState, unless?: string): Promise<string> {
+  const text = JSON.stringify(state, null, 1) + "\n";
+  if (text === unless) return text;
   const path = statePath(root);
   // Only .fontego/, never the folder above it: a synced folder removed while fontego works on it isn't made again.
   await mkdir(dirname(path)).catch((e: NodeJS.ErrnoException) => {
@@ -203,8 +209,9 @@ export async function saveState(root: string, state: SyncState) {
   });
   // A temporary file of its own: two writers never write into the same one (and a lock keeps them apart anyway).
   const tmp = `${path}.${process.pid}-${randomBytes(4).toString("hex")}.tmp`;
-  await writeFile(tmp, JSON.stringify(state, null, 1) + "\n", { mode: 0o600 });
+  await writeFile(tmp, text, { mode: 0o600 });
   await rename(tmp, path);
+  return text;
 }
 
 /**

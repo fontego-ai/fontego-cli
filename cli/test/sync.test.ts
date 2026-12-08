@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { blobHash } from "@fontego/core";
-import { startTestServer, tempDir, type TestServer } from "./server.ts";
+import { startTestServer, tempDir, WINDOWS, type TestServer } from "./server.ts";
 import { Client, ClientError } from "../src/client.ts";
 import { HOLD_DELETES_MIN, heldDeletions, localStatus, SyncEngine } from "../src/sync/engine.ts";
 import { incomplete } from "../src/output.ts";
@@ -172,8 +172,21 @@ describe("sync between two copies", () => {
     await B.sync();
     expect(lstatSync(join(B.root, "start-here.md")).isSymbolicLink()).toBe(true);
     expect(readlinkSync(join(B.root, "start-here.md"))).toBe("guide.md");
-    expect(lstatSync(join(B.root, "tools/run.sh")).mode & 0o111).toBeGreaterThan(0);
+    // Windows has no executable bit to set or to read: the next test is what counts there.
+    if (process.platform !== "win32") expect(lstatSync(join(B.root, "tools/run.sh")).mode & 0o111).toBeGreaterThan(0);
     expect([...readFileSync(join(B.root, "logo.bin"))]).toEqual([0, 255, 1, 2, 0]);
+  });
+
+  test("an executable of the workspace stays one when a copy edits it, also on Windows, which keeps no such bit", async () => {
+    const meta = async () => (await s.call(ana.token, "GET", "/v1/workspaces/team/files/tools/deploy.sh?meta=1")).data;
+    expect((await s.call(ana.token, "PUT", "/v1/workspaces/team/files/tools/deploy.sh", { content: "#!/bin/sh\necho one\n", mode: "100755" })).status).toBe(201);
+    await B.sync();
+    expect(B.state.files["tools/deploy.sh"]!.mode).toBe("100755");
+    if (process.platform !== "win32") expect(lstatSync(join(B.root, "tools/deploy.sh")).mode & 0o111).toBeGreaterThan(0);
+    write(B, "tools/deploy.sh", "#!/bin/sh\necho two\n");
+    expect((await B.sync()).pushed).toEqual([expect.objectContaining({ path: "tools/deploy.sh" })]);
+    expect(await meta()).toMatchObject({ hash: blobHash(new TextEncoder().encode("#!/bin/sh\necho two\n")), mode: "100755" });
+    expect((await B.sync()).pushed).toEqual([]);
   });
 
   test("every byte survives the trip: Latin-1, a BOM, binary without a NUL", async () => {
@@ -239,6 +252,22 @@ describe("sync between two copies", () => {
     expect(readdirSync(join(A.root, ".fontego")).filter((n) => n.startsWith("lock"))).toEqual([]);
   });
 
+  test("nor the one a new process took with the stale one's number, which Windows soon gives again", async () => {
+    const lock = join(A.root, ".fontego/lock");
+    const gone = { pid: Bun.spawnSync(["true"]).pid, host: hostname() };
+    const release = await acquireLock(A.root, "fontego watch");
+    const taken = JSON.parse(readFileSync(lock, "utf8"));
+    expect(taken.id).toMatch(/^[0-9a-f]{16}$/);
+    // The new process got the number of the one that left the stale lock: only the lock's id tells them apart.
+    const newer = { ...taken, pid: gone.pid };
+    writeFileSync(lock, JSON.stringify(newer));
+    await removeIfHeldBy(lock, gone);
+    expect(JSON.parse(readFileSync(lock, "utf8"))).toEqual(newer);
+    writeFileSync(lock, JSON.stringify(taken));
+    await release();
+    expect(existsSync(lock)).toBe(false);
+  });
+
   test("of several processes at once, never two inside, a lock left behind included", async () => {
     const lock = join(A.root, ".fontego/lock");
     for (let round = 0; round < 3; round++) {
@@ -282,6 +311,30 @@ describe("sync between two copies", () => {
     expect(Date.now() - t0).toBeLessThan(10_000);
     await wa.stop();
     await wb.stop();
+  });
+
+  test("a file written all the time doesn't hold the rounds back", async () => {
+    const w = new Watcher(A, new Client(s.url, ana.token), { debounceMs: 300, maxWaitMs: 1000, safetyMs: 60_000 });
+    await w.start();
+    const onServer = async () => (await s.call(ana.token, "GET", "/v1/workspaces/team/files/live/note.md")).status === 200;
+    // Every 100 ms, more often than the quiet time a round waits for: without a limit, no round would ever run.
+    let busy = true;
+    const writing = (async () => {
+      for (let i = 0; busy; i++) {
+        write(A, "live/busy.md", `${i}\n`);
+        await Bun.sleep(100);
+      }
+    })();
+    try {
+      write(A, "live/note.md", "while another file never stops\n");
+      const t0 = Date.now();
+      while (!(await onServer()) && Date.now() - t0 < 8000) await Bun.sleep(200);
+      expect(await onServer()).toBe(true);
+    } finally {
+      busy = false;
+      await writing;
+      await w.stop();
+    }
   });
 
   test("a watcher whose session ends waits, and carries on once its person signs in again", async () => {
@@ -769,7 +822,8 @@ describe("big sends go in batches the server takes", () => {
 });
 
 describe("a folder that can't be read is not a deleted one", () => {
-  test("nothing in it is sent or deleted, the server's edits to it wait, and it catches up once readable", async () => {
+  // chmod doesn't close a folder on Windows.
+  test.skipIf(WINDOWS)("nothing in it is sent or deleted, the server's edits to it wait, and it catches up once readable", async () => {
     if (process.getuid?.() === 0) return; // root reads every folder, whatever its permissions
     const onServer = async (path: string) => (await s.call(s.adminToken, "GET", `/v1/workspaces/perm/files/${path}`)).status === 200;
     await s.call(s.adminToken, "POST", "/v1/workspaces", { slug: "perm" });
@@ -984,8 +1038,7 @@ describe("what a copy ignores doesn't come down to it either", () => {
     expect(r.leftOnServer.map((l) => l.path)).toEqual(["linked/a.tmp", "node_modules/pkg/index.js"]);
     expect(r.skipped).toEqual([]);
     expect(readdirSync(join(elsewhere, "pkg"))).toEqual([]);
-    rmSync(join(B.root, "node_modules"));
-    rmSync(join(B.root, "linked"));
+    for (const link of ["node_modules", "linked"]) (WINDOWS ? rmdirSync : rmSync)(join(B.root, link)); // a link to a folder is one on Windows
     rules(B, "");
     await B.sync();
   });
@@ -1108,7 +1161,10 @@ describe("a symlink here that could point outside the folder", () => {
     for (let round = 1; round <= 2; round++) {
       const r = await A.sync();
       expect(r.unsentLinks.map((l) => l.path)).toEqual(["downloads", "start.md", "up"]);
-      expect(r.unsentLinks[0]!.reason).toBe("it is a symlink to an absolute path, so it isn't sent");
+      // Windows writes an absolute target with its drive (C:/tmp), which is reason enough on its own.
+      expect(r.unsentLinks[0]!.reason).toBe(
+        WINDOWS ? "it is a symlink whose target has a backslash, a colon or a control character, so it isn't sent" : "it is a symlink to an absolute path, so it isn't sent",
+      );
       expect(incompleteFree(r)).toBe(true);
     }
     const tree = (await s.call(ana.token, "GET", "/v1/workspaces/links/tree?recursive=1")).data.entries.map((e: any) => e.path).sort();

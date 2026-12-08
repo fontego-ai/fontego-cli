@@ -59,7 +59,7 @@ export const insideUnreadable = (unreadable: Unreadable[], path: string) =>
  * Reads one local file (or symlink) as a sync entry; null if it doesn't exist or isn't a file. A file that is there
  * but can't be read (permissions, I/O) throws: it must never pass for a deleted one.
  */
-// Not on Windows, where both are 0: there only the lstat before reading checks.
+// Not on Windows, where both are 0: there readPlain looks at the path again once the file is open.
 const { O_RDONLY, O_NOFOLLOW = 0, O_NONBLOCK = 0 } = constants;
 
 /** A file that became something else (a symlink, a pipe) between looking at it and reading it. */
@@ -79,7 +79,14 @@ async function readPlain(full: string, path: string): Promise<Uint8Array> {
     throw e.code === "ELOOP" ? new SwappedError(path) : e;
   });
   try {
-    if (!(await fh.stat()).isFile()) throw new SwappedError(path);
+    const opened = await fh.stat();
+    if (!opened.isFile()) throw new SwappedError(path);
+    // Without O_NOFOLLOW (Windows) the open followed a symlink, if one was there by then: the path must still be this
+    // very file, and not a link to it.
+    if (!O_NOFOLLOW) {
+      const there = await lstat(full).catch(() => null);
+      if (!there || there.isSymbolicLink() || there.ino !== opened.ino || there.dev !== opened.dev) throw new SwappedError(path);
+    }
     return new Uint8Array(await fh.readFile());
   } finally {
     await fh.close();
@@ -103,7 +110,18 @@ async function readTarget(full: string, path: string): Promise<Uint8Array> {
 export const RACY_MS = 2000;
 const settled = (mtimeMs: number) => (Date.now() - mtimeMs >= RACY_MS ? mtimeMs : -1);
 
-export async function readEntry(root: string, path: string, cached?: LocalEntry): Promise<LocalEntry | null> {
+/**
+ * A plain file's mode as a workspace keeps it. Windows has no executable bit, so there a file keeps the mode the
+ * workspace gave it (`known`), as Git does with core.fileMode off: an executable edited on Windows stays executable,
+ * and one that comes down from the server is still one in this copy's state.
+ */
+export function fileMode(st: { mode: number }, known: string | undefined, platform: NodeJS.Platform = process.platform): "100644" | "100755" {
+  if (platform === "win32") return known === "100755" ? "100755" : "100644";
+  return st.mode & 0o111 ? "100755" : "100644";
+}
+
+/** `known`: the mode the workspace has for it, which counts where the file system keeps none (fileMode) */
+export async function readEntry(root: string, path: string, cached?: LocalEntry, known = cached?.mode): Promise<LocalEntry | null> {
   const full = join(root, path);
   let st;
   try {
@@ -117,7 +135,7 @@ export async function readEntry(root: string, path: string, cached?: LocalEntry)
     return { hash: blobHash(bytes), mode: "120000", size: bytes.length, mtimeMs: st.mtimeMs };
   }
   if (!st.isFile()) return null;
-  const mode = st.mode & 0o111 ? "100755" : "100644";
+  const mode = fileMode(st, known);
   if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs && cached.mode === mode) return cached;
   const bytes = await readPlain(full, path);
   return { hash: blobHash(bytes), mode, size: st.size, mtimeMs: settled(st.mtimeMs) };
@@ -310,7 +328,7 @@ export async function scan(root: string, rules: IgnoreRules, tracked: Record<str
   await walk("");
   return {
     files,
-    invalid,
+    invalid: invalid.sort(),
     ignored: ignored.sort(),
     trackedIgnored: trackedIgnored.sort((a, b) => a.path.localeCompare(b.path)),
     unreadable: unreadable.sort((a, b) => a.path.localeCompare(b.path)),
@@ -518,7 +536,7 @@ export async function writeLocal(root: string, path: string, bytes: Uint8Array, 
     throw e;
   }
   await rename(tmp, full);
-  return (await readEntry(root, path))!;
+  return (await readEntry(root, path, undefined, mode))!;
 }
 
 /**
@@ -618,7 +636,7 @@ export async function replaceIf(
   if (next) {
     await makeFolders(root, path);
     tmp = await prepare(root, path, next.bytes, next.mode);
-    entry = await readEntry(root, posix.join(STATE_DIR, "tmp", posix.basename(tmp)));
+    entry = await readEntry(root, posix.join(STATE_DIR, "tmp", basename(tmp)), undefined, next.mode);
   }
   const name = randomBytes(8).toString("hex");
   const aside = join(dir, name);
@@ -639,7 +657,7 @@ export async function replaceIf(
         held = false;
       }
     } else {
-      const there = held ? await readEntry(root, posix.join(STATE_DIR, "tmp", name)) : null;
+      const there = held ? await readEntry(root, posix.join(STATE_DIR, "tmp", name), undefined, expected?.mode) : null;
       if (!sameFile(there, expected)) {
         // Edited (or made, or deleted) here since the scan: leave it be.
         if (held && !(await placeNew(aside, full))) await keepCopy(root, aside, conflictName(path, opts.who), path);

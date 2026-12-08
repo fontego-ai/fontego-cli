@@ -1,7 +1,8 @@
-// `fontego watch`: keeps a folder in step with the server. It syncs a moment after you stop editing, as soon as the
-// server announces a commit, and every 30 s as a safety net. Without a connection it keeps watching and catches up
-// when the server is back. Only one watcher per folder. It stops for good once the folder is no longer a synced copy
-// (removed, or its .fontego/ removed): what it would see then is an empty folder, not deletions to send.
+// `fontego watch`: keeps a folder in step with the server. It syncs a moment after you stop editing (within 10 s while
+// changes keep coming), as soon as the server announces a commit, and every 30 s as a safety net. Without a connection
+// it keeps watching and catches up when the server is back. Only one watcher per folder. It stops for good once the
+// folder is no longer a synced copy (removed, or its .fontego/ removed): what it would see then is an empty folder, not
+// deletions to send.
 
 import { randomBytes } from "node:crypto";
 import { link, lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -17,6 +18,8 @@ import { CopyGoneError } from "./state.ts";
 export interface WatchOptions {
   /** Quiet time after a local edit before syncing */
   debounceMs?: number;
+  /** Longest a change waits for its round while more changes keep coming (10 s) */
+  maxWaitMs?: number;
   safetyMs?: number;
   onReport?: (report: SyncReport) => void;
   onError?: (error: Error) => void;
@@ -48,6 +51,12 @@ export interface Holder {
   pid: number;
   host: string;
   command?: string;
+  /**
+   * Random, one per lock: a pid alone names a process only while it runs. Windows soon gives a gone process's number
+   * to a new one, whose lock would then read as the stale one a slower process judged, and be deleted under it.
+   * Locks of older versions have none.
+   */
+  id?: string;
 }
 
 /**
@@ -65,14 +74,16 @@ async function holderOf(path: string): Promise<Holder | null> {
   try {
     const h = JSON.parse(text) as Holder | number;
     if (typeof h === "number" && Number.isInteger(h) && h > 0) return { pid: h, host: hostname() };
-    if (h && typeof h === "object" && typeof h.pid === "number") return { pid: h.pid, host: String(h.host ?? hostname()), command: h.command };
+    if (h && typeof h === "object" && typeof h.pid === "number") {
+      return { pid: h.pid, host: String(h.host ?? hostname()), command: h.command, id: typeof h.id === "string" ? h.id : undefined };
+    }
   } catch {
     // not JSON
   }
   return { pid: -1, host: hostname() };
 }
 
-const sameHolder = (a: Holder, b: Holder) => a.pid === b.pid && a.host === b.host;
+const sameHolder = (a: Holder, b: Holder) => a.pid === b.pid && a.host === b.host && a.id === b.id;
 
 /**
  * Makes a file with this text in one step, already whole: written to a temporary file first, then linked into place
@@ -157,7 +168,7 @@ export async function acquireLock(root: string, command = "fontego"): Promise<()
   await mkdir(dir, { recursive: true });
   const path = join(dir, "lock");
   const takeover = `${path}.takeover`;
-  const me: Holder = { pid: process.pid, host: hostname(), command };
+  const me: Holder = { pid: process.pid, host: hostname(), command, id: randomBytes(8).toString("hex") };
   const deadline = Date.now() + 5_000;
   while (Date.now() < deadline) {
     if (await create(path, JSON.stringify(me))) {
@@ -196,6 +207,8 @@ export async function acquireLock(root: string, command = "fontego"): Promise<()
 
 export class Watcher {
   private timer: ReturnType<typeof setTimeout> | undefined;
+  /** When the first change the pending round waits for came */
+  private pendingSince = 0;
   private safety: ReturnType<typeof setInterval> | undefined;
   private disk: FolderWatch | undefined;
   private abort = new AbortController();
@@ -207,9 +220,18 @@ export class Watcher {
     private readonly opts: WatchOptions = {},
   ) {}
 
+  /**
+   * Each change pushes the round back, so that it runs once the editing stops, but never further than maxWaitMs past
+   * the first change it waits for: a file written all the time (a log, a build) would otherwise hold every round
+   * back, the 30-second one included, and so would Windows, which tells of a folder removed whole with changes that
+   * never end.
+   */
   private schedule(delay: number) {
     if (this.stopped) return;
+    const now = Date.now();
     if (this.timer) clearTimeout(this.timer);
+    else this.pendingSince = now;
+    const wait = Math.max(0, Math.min(delay, this.pendingSince + (this.opts.maxWaitMs ?? 10_000) - now));
     this.timer = setTimeout(() => {
       this.timer = undefined;
       this.engine.sync().then(
@@ -225,25 +247,33 @@ export class Watcher {
           } else this.opts.onError?.(e as Error);
         },
       );
-    }, delay);
+    }, wait);
   }
 
   async start() {
+    const debounce = this.opts.debounceMs ?? 1500;
+    // Changes to what the rules ignore don't start a round, unless the file is in the workspace already. A changed
+    // ignore file brings the rules up to date; the round it starts reads them anew anyway. The disk is watched before
+    // the first round, not after: what changes while that round runs, or while the system's watch gets going (macOS
+    // tells of changes only a moment after the watch starts), is then seen by that round or starts another, instead of
+    // waiting for the round every 30 s.
+    this.disk = new FolderWatch(this.engine.root, () => this.engine.state.files, () => this.schedule(debounce), { perFolder: this.opts.perFolder });
+    await this.disk.start();
     // Without the server (offline, or it is restarting), signed out (the session ended), or with the keychain that
     // holds the sign-in not open yet (status 0 too), keep going: the retries below catch up once it is back, once the
     // person signs in again, or once the keychain opens. Anything else (a workspace that is gone) won't fix itself, so
     // it stops here.
     try {
       this.opts.onReport?.(await this.engine.sync());
+      // It may have brought folders down: they are watched too.
+      void this.disk.refresh();
     } catch (e) {
-      if (!(e instanceof ClientError && (e.status === 0 || e.status === 401 || e.status >= 500))) throw e;
+      if (!(e instanceof ClientError && (e.status === 0 || e.status === 401 || e.status >= 500))) {
+        await this.stop();
+        throw e;
+      }
       this.opts.onError?.(e);
     }
-    const debounce = this.opts.debounceMs ?? 1500;
-    // Changes to what the rules ignore don't start a round, unless the file is in the workspace already. A changed
-    // ignore file brings the rules up to date; the round it starts reads them anew anyway.
-    this.disk = new FolderWatch(this.engine.root, () => this.engine.state.files, () => this.schedule(debounce), { perFolder: this.opts.perFolder });
-    await this.disk.start();
     this.safety = setInterval(() => this.schedule(0), this.opts.safetyMs ?? 30_000);
     void this.listen();
   }

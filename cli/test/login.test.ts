@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { signInPage } from "../src/auth.ts";
 import { Client } from "../src/client.ts";
-import { startTestServer, tempDir, type TestServer } from "./server.ts";
+import { startTestServer, tempDir, WINDOWS, type TestServer } from "./server.ts";
 
 const MAIN = join(import.meta.dir, "../src/main.ts");
 const GOOD = "correct horse battery staple";
@@ -147,7 +147,7 @@ describe("signing in through the browser", () => {
     const me = JSON.parse((await fontego(["whoami", "--json"])).out);
     expect(me.credential).toMatchObject({ type: "session", kind: "cli" });
     // The secrets are in the credential store, never in config.json
-    expect(statSync(credentialsFile()).mode & 0o777).toBe(0o600);
+    if (!WINDOWS) expect(statSync(credentialsFile()).mode & 0o777).toBe(0o600); // Windows keeps no such modes
     expect(readFileSync(join(home, "fontego", "config.json"), "utf8")).not.toContain("fontego_");
   });
 
@@ -238,7 +238,8 @@ describe("signing in through the browser", () => {
       }
       expect(JSON.parse(buf.split("\n")[0]!).type).toBe("ready");
       proc.kill("SIGINT");
-      expect(await proc.exited).toBe(0);
+      // Ctrl+C ends it well; on Windows a process can't be sent one, and kill ends it at once.
+      if (!WINDOWS) expect(await proc.exited).toBe(0);
     } finally {
       if (proc.exitCode === null) proc.kill("SIGKILL"); // failing half way leaves nothing connecting for ever
     }
@@ -512,7 +513,8 @@ describe("opening the browser", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  test("fontego open's one-time code is on no command line: the browser opens a private page that sends it on", async () => {
+  // The browser here is a shell script, which Windows doesn't run.
+  test.skipIf(WINDOWS)("fontego open's one-time code is on no command line: the browser opens a private page that sends it on", async () => {
     const own = tempDir("fontego-cli-open-");
     const here = { XDG_CONFIG_HOME: own, XDG_CACHE_HOME: own };
     await signInThroughBrowser(here);

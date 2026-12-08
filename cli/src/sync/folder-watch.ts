@@ -7,17 +7,31 @@
 // only the folders a sync walks: those the rules don't ignore, plus each folder that holds a file the workspace already
 // has (an ignore rule only keeps new files back). It adds and drops them as folders come and go and as the rules
 // change. On macOS and Windows one recursive watch is one handle for the whole tree, so that is what it uses there.
+//
+// Where events get lost (lossyEvents: macOS with Bun 1.3, which passes on one event of each kind per batch of FSEvents
+// and drops the rest, oven-sh/bun#36328, fixed in Bun 1.4), the one left of a batch may be in .fontego/ or in an
+// ignored folder while a file next to it changed too, or the folder was removed. So there an event that doesn't count
+// still makes a round look, a moment later (lookAgain).
 
 import { watch as fsWatch, type FSWatcher } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { IGNORE_FILE, loadIgnoreRules, MACHINE_IGNORE, STATE_DIR, type IgnoreRules } from "./ignore.ts";
 import { own, type LocalEntry } from "./local.ts";
 
 export interface FolderWatchOptions {
   /** One watch per folder (the default on Linux) or one recursive watch (elsewhere). Tests choose. */
   perFolder?: boolean;
+  /** Whether the system's events may stand for others it dropped (the default: lossyEvents). Tests choose. */
+  lossy?: boolean;
 }
+
+/** Whether fs.watch drops events here: on macOS, Bun 1.3 keeps one of each kind per batch (oven-sh/bun#36328). */
+export const lossyEvents = (platform: NodeJS.Platform = process.platform, bun: string = Bun.version) =>
+  platform === "darwin" && bun.startsWith("1.3.");
+
+/** How long after an event that doesn't count a round looks, where events get lost: once for all of them meanwhile. */
+export const LOOK_AGAIN_MS = 1000;
 
 const isRulesFile = (path: string) => path === MACHINE_IGNORE || path === IGNORE_FILE || path.endsWith(`/${IGNORE_FILE}`);
 const inState = (path: string) => path === STATE_DIR || path.startsWith(`${STATE_DIR}/`);
@@ -31,7 +45,9 @@ export class FolderWatch {
   private refreshing: Promise<void> | null = null;
   private again = false;
   private closed = false;
+  private later: ReturnType<typeof setTimeout> | undefined;
   readonly perFolder: boolean;
+  readonly lossy: boolean;
 
   /**
    * @param tracked what the workspace has in this folder now (the sync state's files), read at each event
@@ -44,12 +60,15 @@ export class FolderWatch {
     opts: FolderWatchOptions = {},
   ) {
     this.perFolder = opts.perFolder ?? process.platform === "linux";
+    this.lossy = opts.lossy ?? lossyEvents();
   }
 
   async start() {
     this.rules = await loadIgnoreRules(this.root);
     if (!this.perFolder) {
       this.recursive = fsWatch(this.root, { recursive: true }, (_event, filename) => this.event("", filename));
+      // A watch that fails (its folder went away): a round looks, and finds out.
+      this.recursive.on("error", () => this.closed || this.onChange());
       return;
     }
     await this.refresh();
@@ -91,6 +110,7 @@ export class FolderWatch {
 
   close() {
     this.closed = true;
+    clearTimeout(this.later);
     this.recursive?.close();
     for (const w of this.folders.values()) w.close();
     this.folders.clear();
@@ -158,18 +178,32 @@ export class FolderWatch {
 
   private event(dir: string, filename: string | Buffer | null | undefined) {
     if (this.closed) return;
-    // No name: the watched folder itself went away (or the system dropped events). Look again.
-    if (!filename) {
+    // No name, or the watched folder's own path (Windows, once it is removed: again and again): the folder itself
+    // changed or went away, or the system dropped events. Look again.
+    if (!filename || isAbsolute(String(filename))) {
       void this.refresh();
       return this.onChange();
     }
     const name = String(filename).split("\\").join("/");
     const path = dir ? `${dir}/${name}` : name;
     if (isRulesFile(path)) void this.reloadRules();
-    if (inState(path)) return;
+    if (inState(path)) return this.lookAgain();
     if (this.perFolder) void this.folderChanged(path);
-    if (this.rules.match(path, false).ignored && !own(this.tracked(), path.normalize("NFC"))) return;
+    if (this.rules.match(path, false).ignored && !own(this.tracked(), path.normalize("NFC"))) return this.lookAgain();
     this.onChange();
+  }
+
+  /**
+   * An event that is no change to sync (this copy's own files, an ignored path) may be, where events get lost, the one
+   * left of a batch that had others: a round looks a moment later. That round writes nothing when nothing changed
+   * (SyncEngine.save), so its own writes don't keep it going.
+   */
+  private lookAgain() {
+    if (!this.lossy || this.later) return;
+    this.later = setTimeout(() => {
+      this.later = undefined;
+      if (!this.closed) this.onChange();
+    }, LOOK_AGAIN_MS);
   }
 
   /** A folder appeared, went away or was renamed: the watched ones follow. */

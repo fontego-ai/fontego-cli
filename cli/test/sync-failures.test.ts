@@ -11,7 +11,7 @@ import { localStatus, SyncEngine, whatItTakes } from "../src/sync/engine.ts";
 import { incomplete } from "../src/output.ts";
 import { insideRoot, RunsCodeError, runsCodeHere, UnsafePathError, writeLocal } from "../src/sync/local.ts";
 import { findRoot, loadState, newState, saveState } from "../src/sync/state.ts";
-import { tempDir } from "./server.ts";
+import { tempDir, WINDOWS } from "./server.ts";
 
 const enc = (s: string) => new TextEncoder().encode(s);
 
@@ -92,10 +92,25 @@ function copy(server: FakeServer) {
 
 const sentPaths = (server: FakeServer) => server.sent.flatMap((cs) => cs.ops.map((o) => (o.op === "move" ? o.to : o.path)));
 
+/** A name of 303 bytes in 102 characters, which a workspace takes */
+const LONG_NAME = `${"中".repeat(100)}.md`;
+/** Linux takes at most 255 bytes in a name; macOS (APFS) and Windows (NTFS) count characters, and take it */
+const longNameFails = (() => {
+  const dir = tempDir("fontego-long-name-");
+  try {
+    writeFileSync(join(dir, LONG_NAME), "");
+    return false;
+  } catch {
+    return true;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+})();
+
 describe("one path that can't be written here never stops the round", () => {
   for (const [label, bad, setup] of [
     ["a file where a folder is here", "build", (root: string) => mkdirSync(join(root, "build"))],
-    ["a name of more than 255 bytes", `${"中".repeat(100)}.md`, () => {}],
+    ...(longNameFails ? [["a name of more than 255 bytes", LONG_NAME, () => {}] as const] : []),
     ["a file inside what is a file here", "notes/a.md", (root: string) => writeFileSync(join(root, "notes"), "a file of mine\n")],
   ] as const) {
     test(`${label}: skipped with its reason, the rest comes down, and local work goes up, every round`, async () => {
@@ -133,7 +148,8 @@ describe("one path that can't be written here never stops the round", () => {
     expect(readFileSync(join(A.root, "build"), "utf8")).toBe("now a file\n");
   });
 
-  test("one that failed only this once (no permission here) waits, and comes once it can", async () => {
+  // chmod doesn't close a folder on Windows.
+  test.skipIf(WINDOWS)("one that failed only this once (no permission here) waits, and comes once it can", async () => {
     const server = new FakeServer();
     server.put("locked/a.md", "v1\n");
     const A = copy(server);
@@ -378,7 +394,7 @@ describe("the state of a copy", () => {
 });
 
 describe("finding the synced folder from inside it", () => {
-  const me = process.getuid!();
+  const me = process.getuid?.(); // none on Windows, where findRoot compares no owners
 
   test("the first .fontego of this user's on the way up", async () => {
     const root = tempDir("fontego-root-");
@@ -389,17 +405,18 @@ describe("finding the synced folder from inside it", () => {
     expect(findRoot(root, { uid: me })).toBe(root);
   });
 
-  test("a state someone else could have put there is never taken", async () => {
+  // Windows files have no owner to compare: there only the top of a disk is never taken (findRoot).
+  test.skipIf(WINDOWS)("a state someone else could have put there is never taken", async () => {
     // Played with another uid: to it, every file here is someone else's, as /tmp/.fontego would be to a victim.
     const root = tempDir("fontego-root-");
     dirs.push(root);
     await saveState(root, newState("https://elsewhere.example", "ws", "Mallory"));
     mkdirSync(join(root, "a"), { recursive: true });
     const notes: string[] = [];
-    expect(findRoot(root, { uid: me + 1, notes })).toBeNull();
+    expect(findRoot(root, { uid: me! + 1, notes })).toBeNull();
     expect(notes).toEqual([`${join(root, ".fontego/state.json")} isn't yours (or isn't a plain file in a folder of yours), so it was left alone`]);
     // Nor does the walk go up into a folder that isn't this user's.
-    expect(findRoot(join(root, "a"), { uid: me + 1 })).toBeNull();
+    expect(findRoot(join(root, "a"), { uid: me! + 1 })).toBeNull();
   });
 
   test("a .fontego that is a symlink to another copy's isn't taken either", async () => {
@@ -448,9 +465,10 @@ describe("a file that can't be here as things are never goes missing", () => {
     });
   }
 
-  test("a name this system doesn't take stays named, and is never tried again until it changes on the server", async () => {
+  // Where the system takes that name (macOS, Windows) there is no such name: Windows's own are the test below.
+  test.if(longNameFails)("a name this system doesn't take stays named, and is never tried again until it changes on the server", async () => {
     const server = new FakeServer();
-    const long = `${"中".repeat(100)}.md`;
+    const long = LONG_NAME;
     server.put(long, "v1\n");
     const A = copy(server);
     await A.sync();

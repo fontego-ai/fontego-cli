@@ -2,8 +2,8 @@
 // header an agent asks for, and the stdio proxy, against a real server, in both eras of the protocol.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { AGENTS } from "../src/agents.ts";
 import { isOurs, placeFor, shellWord, urlOf } from "../src/mcp/configs.ts";
 import { headersFor, messagesOf, runProxy } from "../src/mcp/proxy.ts";
@@ -15,6 +15,12 @@ let s: TestServer;
 let home: string;
 let bin: string;
 let cookie = "";
+
+/**
+ * The stand-ins in bin (fontego, claude) are scripts run through their #! line, on a POSIX PATH: Windows runs neither,
+ * so the tests that go through them don't run there.
+ */
+const STAND_INS = process.platform !== "win32";
 
 /** The environment of a person's machine here: its own home, its config, its PATH (fontego and the agents in bin). */
 function env(extra: Record<string, string> = {}): Record<string, string> {
@@ -109,7 +115,7 @@ afterAll(async () => {
 const helperOf = (p: string) => (Bun.TOML.parse(readFileSync(p, "utf8")) as any).mcp_servers.fontego;
 
 describe("fontego mcp add and remove, for a person", () => {
-  test("every agent here, each its own way, with no secret written; again changes nothing", async () => {
+  test.if(STAND_INS)("every agent here, each its own way, with no secret written; again changes nothing", async () => {
     const r = await json(["mcp", "add"]);
     expect(r.url).toBe(`${s.url}/mcp`);
     expect(r.results.map((x: any) => [x.agents.join(","), x.way, x.status])).toEqual([
@@ -140,7 +146,7 @@ describe("fontego mcp add and remove, for a person", () => {
     expect(state.rows.filter((x: any) => x.scope === "user").map((x: any) => x.state)).toEqual(["ours", "ours", "ours", "ours", "ours", "ours"]);
   });
 
-  test("the text says where and how, and how to undo it", async () => {
+  test.if(STAND_INS)("the text says where and how, and how to undo it", async () => {
     const r = await fontego(["mcp", "add", "codex"]);
     expect(r.code).toBe(0);
     expect(r.out).toContain(`Fontego's MCP at ${s.url}/mcp, as ana@example.org, with this machine's session:`);
@@ -149,7 +155,7 @@ describe("fontego mcp add and remove, for a person", () => {
     expect(r.out).toContain("Undo: fontego mcp remove");
   });
 
-  test("what else the files hold stays, comments too; an entry of that name it didn't write is never touched", async () => {
+  test.if(STAND_INS)("what else the files hold stays, comments too; an entry of that name it didn't write is never touched", async () => {
     const toml = join(home, ".codex", "config.toml");
     writeFileSync(toml, `# my settings\nmodel = "gpt-5"\n\n[mcp_servers.other]\nurl = "https://other.example/mcp"\n\n${readFileSync(toml, "utf8")}`);
     const copilot = join(home, ".copilot", "mcp-config.json");
@@ -167,7 +173,7 @@ describe("fontego mcp add and remove, for a person", () => {
     writeFileSync(copilot, "{}");
   });
 
-  test("a file with comments isn't rewritten: the entry to add by hand instead", async () => {
+  test.if(STAND_INS)("a file with comments isn't rewritten: the entry to add by hand instead", async () => {
     const file = join(home, ".cursor", "mcp.json");
     writeFileSync(file, '{\n  // mine\n  "mcpServers": {}\n}\n');
     const r = await json(["mcp", "add", "cursor"]);
@@ -177,7 +183,7 @@ describe("fontego mcp add and remove, for a person", () => {
     writeFileSync(file, "{}");
   });
 
-  test("another Fontego under the same name, an unknown agent, a bad name, a script's token: each says what to do", async () => {
+  test.if(STAND_INS)("another Fontego under the same name, an unknown agent, a bad name, a script's token: each says what to do", async () => {
     const other = JSON.parse(readFileSync(join(home, "config", "opencode", "opencode.json"), "utf8"));
     other.mcp.fontego.command[4] = "https://other.example";
     writeFileSync(join(home, "config", "opencode", "opencode.json"), JSON.stringify(other));
@@ -194,7 +200,7 @@ describe("fontego mcp add and remove, for a person", () => {
     expect((await fontego(["mcp", "add"], { env: { FONTEGO_URL: s.url, FONTEGO_TOKEN: token, FONTEGO_ALLOW_HTTP: "1" } })).err).toContain("this machine's session");
   });
 
-  test("--print shows each entry and writes nothing", async () => {
+  test.if(STAND_INS)("--print shows each entry and writes nothing", async () => {
     const r = await json(["mcp", "add", "gemini", "claude-code", "--print"]);
     expect(r.action).toBe("print");
     const claude = r.results.find((x: any) => x.agents[0] === "Claude Code");
@@ -204,7 +210,7 @@ describe("fontego mcp add and remove, for a person", () => {
     expect(r.results.every((x: any) => x.reason === "printed, not written")).toBe(true);
   });
 
-  test("remove takes out what it wrote, and only that", async () => {
+  test.if(STAND_INS)("remove takes out what it wrote, and only that", async () => {
     const r = await json(["mcp", "remove"]);
     expect(r.results.filter((x: any) => x.status === "removed").map((x: any) => x.agents[0])).toEqual(["Claude Code", "OpenCode", "Gemini CLI"]);
     expect(JSON.parse(readFileSync(join(home, ".claude.json"), "utf8")).mcpServers).toEqual({});
@@ -231,11 +237,14 @@ describe("fontego mcp add and remove, what else a machine may have", () => {
     writeFileSync(link, "{}");
   });
 
-  test("the command written is absolute, and the fontego that knows mcp", async () => {
+  test.if(STAND_INS)("the command written is absolute, and the fontego that knows mcp", async () => {
     // A relative entry on the PATH: the path written is absolute all the same.
     const r = await json(["mcp", "add", "gemini"], { env: { PATH: `bin:/usr/bin:/bin` } });
     expect(r.results[0].status).toBe("written");
-    expect(JSON.parse(readFileSync(join(home, ".gemini", "settings.json"), "utf8")).mcpServers.fontego.command).toBe(join(bin, "fontego"));
+    // As the system names the folder it ran in: on macOS the temporary folder's /var is a link to /private/var.
+    const command = JSON.parse(readFileSync(join(home, ".gemini", "settings.json"), "utf8")).mcpServers.fontego.command;
+    expect(isAbsolute(command)).toBe(true);
+    expect(realpathSync(command)).toBe(realpathSync(join(bin, "fontego")));
     await json(["mcp", "remove", "gemini"]);
     // An older fontego first on the PATH, which doesn't know mcp: this one is written instead.
     const old = join(home, "old-bin");
@@ -280,7 +289,7 @@ describe("fontego mcp add and remove, what else a machine may have", () => {
 });
 
 describe("fontego mcp add --project", () => {
-  test("one entry per file, for whoever works there with their own sign-in; remove takes them out", async () => {
+  test.if(STAND_INS)("one entry per file, for whoever works there with their own sign-in; remove takes them out", async () => {
     const project = join(home, "project");
     mkdirSync(project, { recursive: true });
     writeFileSync(join(project, ".mcp.json"), JSON.stringify({ mcpServers: { other: { command: "x" } } }));
@@ -312,7 +321,7 @@ describe("fontego mcp add --project, in a folder whose files someone else put th
   };
   const resultOf = (r: any, path: string) => r.results.find((x: any) => x.path === path);
 
-  test("a link that leads out of the folder, or one to nothing, is left alone, and nothing is written there", async () => {
+  test.if(STAND_INS)("a link that leads out of the folder, or one to nothing, is left alone, and nothing is written there", async () => {
     const dir = project("linked");
     writeFileSync(join(outside(), "other.json"), '{"keep":1}');
     writeFileSync(join(outside(), "settings.json"), '{"mine":true}');
@@ -370,7 +379,7 @@ describe("fontego mcp header", () => {
     expect(ok.status).toBe(200);
   });
 
-  test("run the way Codex runs it, with HOME and PATH alone, it still finds the sign-in", async () => {
+  test.if(STAND_INS)("run the way Codex runs it, with HOME and PATH alone, it still finds the sign-in", async () => {
     await json(["mcp", "add", "codex"]);
     const helper = helperOf(join(home, ".codex", "config.toml")).http_headers_helper as string;
     const r = Bun.spawnSync(["sh", "-c", helper], { env: { HOME: home, PATH: `${bin}:/usr/bin:/bin` }, stdout: "pipe", stderr: "pipe" });
@@ -536,7 +545,7 @@ test("signed out, fontego mcp remove still takes out what it wrote", async () =>
   }
 });
 
-test("help lists the mcp commands for this machine", async () => {
+test.if(STAND_INS)("help lists the mcp commands for this machine", async () => {
   const r = await fontego(["help"]);
   for (const c of ["mcp add", "mcp remove", "mcp header", "mcp proxy"]) expect(r.out).toContain(c);
   expect(existsSync(join(home, "claude-calls.log"))).toBe(true);

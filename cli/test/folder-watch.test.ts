@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { FolderWatch } from "../src/sync/folder-watch.ts";
+import { FolderWatch, LOOK_AGAIN_MS, lossyEvents } from "../src/sync/folder-watch.ts";
 import type { LocalEntry } from "../src/sync/local.ts";
 
 let root: string;
@@ -28,8 +28,21 @@ async function until(cond: () => boolean, ms = 3000): Promise<boolean> {
   return true;
 }
 
+/**
+ * Waits until no change has come for a moment, on macOS: FSEvents tells of one write in batches some way apart, and a
+ * late one of the write before would count for the next.
+ */
+async function quiet() {
+  if (process.platform !== "darwin") return;
+  for (let last = -1, i = 0; last !== changes && i < 20; i++) {
+    last = changes;
+    await Bun.sleep(250);
+  }
+}
+
 /** Whether a change to `path` reaches onChange (true) or not, within a short wait. */
 async function counts(path: string): Promise<boolean> {
+  await quiet();
   const before = changes;
   put(path, `${Date.now()}\n`);
   return until(() => changes > before, 600);
@@ -49,10 +62,18 @@ function inotifyMarks(): number {
   return marks;
 }
 
+/** A watch just started, once it tells of changes: macOS's begins a moment after. Nothing before counts. */
+async function settled(w: FolderWatch) {
+  if (process.platform === "darwin") await Bun.sleep(500);
+  changes = 0;
+  return w;
+}
+
+/** Without the round a moment after (lossy, tried on its own below), so that only the event itself counts. */
 async function start(perFolder = true) {
-  fw = new FolderWatch(root, () => tracked, () => changes++, { perFolder });
+  fw = new FolderWatch(root, () => tracked, () => changes++, { perFolder, lossy: false });
   await fw.start();
-  return fw;
+  return settled(fw);
 }
 
 beforeEach(() => {
@@ -148,11 +169,47 @@ describe("one folder at a time", () => {
   });
 });
 
+/**
+ * Lets the first batch of a recursive watch go by. On macOS it brings events from just before the watch started, and
+ * Bun 1.3 keeps one event of each kind per batch (oven-sh/bun#36328), so a change made right away can be lost in it.
+ * fontego watch doesn't count on that one: its first round scans the folder after the watch starts.
+ */
 describe("one recursive watch (macOS and Windows)", () => {
+  test("Windows, once the folder is removed, names the folder itself, again and again: each counts", async () => {
+    const w = await start(false);
+    for (let i = 0; i < 3; i++) (w as any).event("", root); // its path as the system writes it
+    expect(changes).toBe(3);
+  });
+
   test("a change counts unless the rules ignore it", async () => {
     const w = await start(false);
     expect(w.watched()).toEqual([]);
     expect(await counts("notes/sub/a.md")).toBe(true);
     expect(await counts("node_modules/pkg3/lib/deep/index.js")).toBe(false);
   });
+});
+
+describe("where the system drops events (macOS with Bun 1.3)", () => {
+  test("only there: Bun 1.4 passes on every event", () => {
+    expect([lossyEvents("darwin", "1.3.14"), lossyEvents("darwin", "1.4.5"), lossyEvents("linux", "1.3.14"), lossyEvents("win32", "1.3.14")]).toEqual([true, false, false, false]);
+  });
+
+  for (const lossy of [true, false]) {
+    test(`an event that doesn't count on its own ${lossy ? "makes a round look a moment later, once for all of them" : "is left there where none get lost"}`, async () => {
+      // Files at the top, which no folder's own change comes with (Windows tells of those too).
+      put(".fontegoignore", "*.log\n");
+      put("debug.log");
+      put(".fontego/state.json", "{}\n");
+      fw = new FolderWatch(root, () => tracked, () => changes++, { perFolder: false, lossy });
+      await fw.start();
+      await settled(fw);
+      put("debug.log", "y\n");
+      put(".fontego/state.json", "{}\n");
+      put("trace.log", "y\n");
+      expect(await until(() => changes > 0, 300)).toBe(false); // not right away
+      expect(await until(() => changes > 0, LOOK_AGAIN_MS + 1500)).toBe(lossy);
+      await Bun.sleep(LOOK_AGAIN_MS + 300);
+      expect(changes).toBe(lossy ? 1 : 0);
+    });
+  }
 });

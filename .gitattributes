@@ -1,0 +1,3 @@
+# Text files keep LF everywhere, as the tests and the embedded skill (SKILL.md) expect, also in a checkout on
+# Windows, where Git would otherwise write CRLF.
+* text=auto eol=lf

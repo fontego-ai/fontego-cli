@@ -3,11 +3,12 @@ import { chmodSync, cpSync, existsSync, readdirSync, readFileSync, realpathSync,
 import { hostname } from "node:os";
 import { join } from "node:path";
 import type { CommandsManifest } from "@fontego/core";
+import { quote } from "../src/ask.ts";
 import { BUILTIN_NAMES } from "../src/builtins.ts";
 import { KEEP_IT_HERE } from "../src/commands/folders.ts";
 import { checkCommand, commandsCachePath } from "../src/declared.ts";
 import { onTerminal } from "./pty.ts";
-import { startTestServer, tempDir, type TestServer } from "./server.ts";
+import { startTestServer, tempDir, WINDOWS, type TestServer } from "./server.ts";
 
 const MAIN = join(import.meta.dir, "../src/main.ts");
 let s: TestServer;
@@ -67,7 +68,8 @@ describe("fontego CLI", () => {
     expect(r.code).toBe(0);
     const out = JSON.parse(r.out);
     expect(out.user.email).toBe("ana@example.org");
-    expect(statSync(out.config).mode & 0o777).toBe(0o600);
+    // Windows keeps no such modes: there the file is in the person's own profile folder, closed to others.
+    if (!WINDOWS) expect(statSync(out.config).mode & 0o777).toBe(0o600);
   });
 
   test("dates come in this machine's time zone and in one form, whatever its language; --json keeps the API's", async () => {
@@ -319,7 +321,8 @@ describe("fontego CLI", () => {
       // A test that fails half way leaves no watch running: it would sync for ever against a server that is gone
       if (watch.exitCode === null) watch.kill("SIGKILL");
     }
-    expect(existsSync(join(dir, ".fontego/lock"))).toBe(false); // given back on the way out
+    // Given back on the way out; on Windows, kill ends the process at once, with no way out to take.
+    if (!WINDOWS) expect(existsSync(join(dir, ".fontego/lock"))).toBe(false);
     // A lock whose process is gone (killed, a crash) doesn't keep the folder locked.
     writeFileSync(join(dir, ".fontego/lock"), JSON.stringify({ pid: Bun.spawnSync(["true"]).pid, host: hostname(), command: "fontego watch" }));
     expect((await fontego(["sync", dir])).code).toBe(0);
@@ -342,8 +345,9 @@ describe("fontego CLI", () => {
     const held = await fontego(["sync", dir]);
     expect(held.code).toBe(7);
     expect(held.out).toContain("held back: 6 files deleted here at once");
-    expect(held.out).toContain(`fontego sync --allow-deletes ${dir}`);
-    expect(held.out).toContain(`fontego sync --restore ${dir}`);
+    // The folder as a shell takes it (quoted, with Windows' backslashes)
+    expect(held.out).toContain(`fontego sync --allow-deletes ${quote(dir)}`);
+    expect(held.out).toContain(`fontego sync --restore ${quote(dir)}`);
     const json = JSON.parse((await fontego(["sync", dir, "--json"])).out);
     expect([json.complete, json.held]).toEqual([false, gone]);
     expect(JSON.parse((await fontego(["status", dir, "--json"])).out).held).toEqual(gone);
@@ -376,13 +380,15 @@ describe("fontego CLI", () => {
       while (!existsSync(join(dir, ".fontego/lock")) && Date.now() - t0 < 10_000) await Bun.sleep(50);
       await Bun.sleep(300);
       rmSync(dir, { recursive: true, force: true });
-      code = await Promise.race([watch.exited, Bun.sleep(15_000).then(() => "still running")]);
+      // Windows tells of a folder removed whole with changes that never end: the round they hold back runs within 10 s.
+      code = await Promise.race([watch.exited, Bun.sleep(30_000).then(() => "still running")]);
     } finally {
       if (watch.exitCode === null) watch.kill("SIGKILL");
     }
-    expect(code).toBe(1);
     // One JSON object per line while it watches, then the failure, as every command prints one
     const out = await new Response(watch.stdout).text();
+    const err = await new Response(watch.stderr).text();
+    expect({ code, said: out.slice(-1500) + err.slice(-1500) }).toMatchObject({ code: 1 });
     const { error } = JSON.parse(out.slice(out.lastIndexOf('{\n  "error"')));
     expect(error.code).toBe("copy_gone");
     expect(error.hint).toContain(`fontego clone notes ${dir}`);
@@ -390,7 +396,7 @@ describe("fontego CLI", () => {
     const tree = (await s.call(ana.token, "GET", "/v1/workspaces/notes/tree?recursive=1")).data.entries as any[];
     expect(tree.filter((e) => e.type === "blob").map((e) => e.path)).toEqual(expect.arrayContaining(["README.md", "travel/japan.md"]));
     rmSync(parent, { recursive: true, force: true });
-  });
+  }, 60_000);
 
   test("a folder whose .fontego/ came from another copy isn't synced until its person accepts it (copy_not_accepted, 5)", async () => {
     await s.call(s.adminToken, "POST", "/v1/workspaces", { slug: "zipped" });
@@ -415,7 +421,7 @@ describe("fontego CLI", () => {
     const { error } = JSON.parse(refused.out);
     expect(error.code).toBe("copy_not_accepted");
     expect(error.message).toContain(`It is the copy in ${mineReal}, moved or copied here.`);
-    expect(error.hint).toContain(`fontego copies accept ${planted}`);
+    expect(error.hint).toContain(`fontego copies accept ${quote(planted)}`);
     const toAgent = JSON.parse((await fontego(["sync", planted, "--json"], { FONTEGO_AGENT: "test-agent" })).out).error;
     expect(toAgent.hint).toContain("Ask the person you work for");
     expect(toAgent.hint).toContain("never accept it on your own");
@@ -805,7 +811,9 @@ describe("commands the server declares", () => {
     expect((await fontego(["admin", "users", "edit", "ana@example.org", "--name", "Ana"])).code).toBe(5);
   });
 
-  test("an admin starts a workspace from a template, or imports a Git repository the server can reach", async () => {
+  // The server runs on Linux, in its container; on Windows it is here only to answer the CLI's tests, and its demo
+  // template comes out of a Windows checkout with its symlinks as plain files.
+  test.skipIf(WINDOWS)("an admin starts a workspace from a template, or imports a Git repository the server can reach", async () => {
     const env = asAdmin();
     const templates = await fontego(["workspace", "templates"], env);
     expect(templates.out).toMatch(/demo\s+built-in/);
@@ -1178,7 +1186,8 @@ describe("for scripts and agents: --json always parses, never asks, and every fa
     expect(e.hint).toContain("fontego help status");
   });
 
-  test("a secret left out on a terminal is not asked for with --json", async () => {
+  // script(1) as Linux has it, like ask.test.ts
+  test.skipIf(process.platform !== "linux")("a secret left out on a terminal is not asked for with --json", async () => {
     // A real terminal (a pty, through script(1)): without --json it would ask, without echo.
     const cmd = `bun ${MAIN} admin settings set smtp.password --json`;
     const proc = Bun.spawn(["script", "-qec", cmd, "/dev/null"], {
@@ -1327,8 +1336,8 @@ describe("live: who is around, and what happens as it happens", () => {
       await until(j, (l) => l.startsWith('{"type":"people"'));
       text.kill("SIGINT");
       json.kill("SIGINT");
-      expect(await text.exited).toBe(0);
-      expect(await json.exited).toBe(0);
+      // Ctrl+C ends them well; on Windows a process can't be sent one, and kill ends it at once.
+      if (!WINDOWS) expect([await text.exited, await json.exited]).toEqual([0, 0]);
       // --json: stdout is only events
       expect(j.every((l) => JSON.parse(l).type)).toBe(true);
     } finally {

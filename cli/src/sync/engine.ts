@@ -272,6 +272,8 @@ export function heldDeletions(deleted: Array<{ path: string; hash: string }>, ne
 export class SyncEngine {
   private running: Promise<SyncReport> | null = null;
   private again = false;
+  /** The state file as this engine last wrote it (save) */
+  private saved: string | undefined;
 
   private readonly batchBytes: number;
   private readonly allowDeletes: boolean;
@@ -316,10 +318,13 @@ export class SyncEngine {
     throw new CopyGoneError(this.root, this.state.workspace);
   }
 
-  /** Saves the state, if the folder still is this copy (ensureCopy): a removed folder isn't made again. */
+  /**
+   * Saves the state, if the folder still is this copy (ensureCopy): a removed folder isn't made again. Only when it
+   * changed: each write is an event for `fontego watch`, which on macOS may look again for it (folder-watch.ts).
+   */
   private async save() {
     await this.ensureCopy();
-    await saveState(this.root, this.state);
+    this.saved = await saveState(this.root, this.state, this.saved);
   }
 
   /**
@@ -1001,6 +1006,6 @@ export async function localStatus(root: string, state: SyncState) {
     /** Files in the workspace that the rules match: they keep syncing */
     trackedIgnored: scanned.trackedIgnored,
     /** Ignore files that couldn't be read (a symlink, not a plain file), or only in part: the rest doesn't count */
-    rulesNotRead: rules.problems,
+    rulesNotRead: [...rules.problems].sort((a, b) => a.source.localeCompare(b.source)),
   };
 }

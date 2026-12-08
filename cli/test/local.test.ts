@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { conflictName, isConflictCopy, readBytes, readEntry, removeLocal, replaceIf, SwappedError, UnsafePathError, writeLocal } from "../src/sync/local.ts";
+import { conflictName, fileMode, isConflictCopy, readBytes, readEntry, removeLocal, replaceIf, SwappedError, UnsafePathError, writeLocal } from "../src/sync/local.ts";
 import { normalizePath } from "@fontego/core";
 
 let outer: string;
@@ -150,8 +150,11 @@ describe("a change here only replaces what was expected", () => {
   });
 
   test("a copy that can't be made under any name never costs the edit: it goes back to its place", async () => {
-    // A folder so deep that no conflict copy fits in the 1,024 characters of a path, short name included.
-    const deep = Array.from({ length: 5 }, (_, i) => `${i}`.repeat(200)).join("/");
+    // A folder so deep that no conflict copy fits, short name included: in the 1,024 characters of a workspace's path,
+    // or on macOS, where a whole path on disk takes at most 1,023 bytes, in what is left of those after the folder.
+    // (/var, where macOS keeps temporary folders, is a link to /private/var: the whole path counts.)
+    const room = process.platform === "darwin" ? 1010 - Buffer.byteLength(realpathSync(root)) - "/a.md".length : 1004;
+    const deep = Array.from({ length: Math.ceil(room / 201) }, (_, i) => `${i}`.repeat(200)).join("/").slice(0, room);
     const path = `${deep}/a.md`;
     put(path, "my unsent edit\n");
     for (const keepAs of [conflictName(path, "Ana"), "bad\u0000name.md"]) {
@@ -192,13 +195,26 @@ describe("conflict copy names", () => {
   });
 });
 
+describe("a file's mode", () => {
+  test("from its executable bit; on Windows, which keeps none, the one the workspace gave it", () => {
+    expect(fileMode({ mode: 0o100755 }, undefined, "linux")).toBe("100755");
+    expect(fileMode({ mode: 0o100644 }, "100755", "darwin")).toBe("100644"); // the person took the bit away
+    expect(fileMode({ mode: 0o100666 }, "100755", "win32")).toBe("100755");
+    expect(fileMode({ mode: 0o100666 }, "100644", "win32")).toBe("100644");
+    expect(fileMode({ mode: 0o100777 }, undefined, "win32")).toBe("100644"); // a new file
+  });
+});
+
 describe("what is read to go up is what the scan saw", () => {
   test("a file swapped since the scan for a symlink, a pipe, or a link for a file, is refused, never followed", async () => {
     writeFileSync(join(outer, "secret.txt"), "outside\n");
     symlinkSync(join(outer, "secret.txt"), join(root, "notes.md")); // the scan saw a plain notes.md
     await expect(readBytes(root, "notes.md", "100644")).rejects.toBeInstanceOf(SwappedError);
-    expect(Bun.spawnSync(["mkfifo", join(root, "pipe.md")]).exitCode).toBe(0); // nobody ever writes to it
-    await expect(readBytes(root, "pipe.md", "100644")).rejects.toBeInstanceOf(SwappedError);
+    // Windows keeps its pipes out of the file system.
+    if (process.platform !== "win32") {
+      expect(Bun.spawnSync(["mkfifo", join(root, "pipe.md")]).exitCode).toBe(0); // nobody ever writes to it
+      await expect(readBytes(root, "pipe.md", "100644")).rejects.toBeInstanceOf(SwappedError);
+    }
     writeFileSync(join(root, "was-a-link"), "a file now\n");
     await expect(readBytes(root, "was-a-link", "120000")).rejects.toBeInstanceOf(SwappedError);
     writeFileSync(join(root, "plain.md"), "plain\n");
