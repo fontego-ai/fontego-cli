@@ -306,14 +306,19 @@ describe("fontego CLI", () => {
       stdout: "ignore",
       stderr: "ignore",
     });
-    const t0 = Date.now();
-    while (!existsSync(join(dir, ".fontego/lock")) && Date.now() - t0 < 10_000) await Bun.sleep(50);
-    const refused = await fontego(["sync", dir, "--json"]);
-    expect(refused.code).toBe(1);
-    expect(JSON.parse(refused.out).error.code).toBe("locked");
-    expect(JSON.parse(refused.out).error.message).toContain("fontego watch");
-    watch.kill("SIGTERM");
-    await watch.exited;
+    try {
+      const t0 = Date.now();
+      while (!existsSync(join(dir, ".fontego/lock")) && Date.now() - t0 < 10_000) await Bun.sleep(50);
+      const refused = await fontego(["sync", dir, "--json"]);
+      expect(refused.code).toBe(1);
+      expect(JSON.parse(refused.out).error.code).toBe("locked");
+      expect(JSON.parse(refused.out).error.message).toContain("fontego watch");
+      watch.kill("SIGTERM");
+      await watch.exited;
+    } finally {
+      // A test that fails half way leaves no watch running: it would sync for ever against a server that is gone
+      if (watch.exitCode === null) watch.kill("SIGKILL");
+    }
     expect(existsSync(join(dir, ".fontego/lock"))).toBe(false); // given back on the way out
     // A lock whose process is gone (killed, a crash) doesn't keep the folder locked.
     writeFileSync(join(dir, ".fontego/lock"), JSON.stringify({ pid: Bun.spawnSync(["true"]).pid, host: hostname(), command: "fontego watch" }));
@@ -365,12 +370,16 @@ describe("fontego CLI", () => {
       stdout: "pipe",
       stderr: "pipe",
     });
-    const t0 = Date.now();
-    while (!existsSync(join(dir, ".fontego/lock")) && Date.now() - t0 < 10_000) await Bun.sleep(50);
-    await Bun.sleep(300);
-    rmSync(dir, { recursive: true, force: true });
-    const code = await Promise.race([watch.exited, Bun.sleep(15_000).then(() => "still running")]);
-    if (code === "still running") watch.kill("SIGTERM");
+    let code: number | string;
+    try {
+      const t0 = Date.now();
+      while (!existsSync(join(dir, ".fontego/lock")) && Date.now() - t0 < 10_000) await Bun.sleep(50);
+      await Bun.sleep(300);
+      rmSync(dir, { recursive: true, force: true });
+      code = await Promise.race([watch.exited, Bun.sleep(15_000).then(() => "still running")]);
+    } finally {
+      if (watch.exitCode === null) watch.kill("SIGKILL");
+    }
     expect(code).toBe(1);
     // One JSON object per line while it watches, then the failure, as every command prints one
     const out = await new Response(watch.stdout).text();
@@ -1161,30 +1170,35 @@ describe("live: who is around, and what happens as it happens", () => {
     const reader = proc.stdout.getReader();
     const dec = new TextDecoder();
     let text = "";
-    // Connected first; then 8 more streams of Ana's: this one, the oldest, makes room
-    while (!text.includes('"type":"ready"')) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      text += dec.decode(value, { stream: true });
-    }
     const others: AbortController[] = [];
-    for (let i = 0; i < 8; i++) {
-      const ac = new AbortController();
-      others.push(ac);
-      await fetch(`${s.url}/v1/events`, { headers: { authorization: `Bearer ${ana.token}` }, signal: ac.signal });
+    try {
+      // Connected first; then 8 more streams of Ana's: this one, the oldest, makes room
+      while (!text.includes('"type":"ready"')) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += dec.decode(value, { stream: true });
+      }
+      for (let i = 0; i < 8; i++) {
+        const ac = new AbortController();
+        others.push(ac);
+        await fetch(`${s.url}/v1/events`, { headers: { authorization: `Bearer ${ana.token}` }, signal: ac.signal });
+      }
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        text += dec.decode(value, { stream: true });
+      }
+      expect(await proc.exited).toBe(1);
+    } finally {
+      // Failing half way leaves no stream open, here or in the fontego events it started
+      for (const ac of others) ac.abort();
+      if (proc.exitCode === null) proc.kill("SIGKILL");
     }
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      text += dec.decode(value, { stream: true });
-    }
-    expect(await proc.exited).toBe(1);
     // One event per line, then the error, as every --json error comes
     const at = text.lastIndexOf('{\n  "error"');
     const events = text.slice(0, at).trim().split("\n").map((l) => JSON.parse(l));
     expect(events[events.length - 1]).toMatchObject({ type: "closed", reason: "too_many_streams" });
     expect(JSON.parse(text.slice(at)).error).toMatchObject({ code: "too_many_streams", hint: expect.stringContaining("Close") });
-    for (const ac of others) ac.abort();
   }, 30_000);
 
   test("events, signed out: it ends with exit 2 and what to do", async () => {

@@ -228,16 +228,20 @@ describe("signing in through the browser", () => {
     // The server refuses the token although it hasn't expired here (a clock off, a secret the server dropped)
     writeFileSync(credentialsFile(), JSON.stringify({ ...credentials(), [s.url]: { ...credentials()[s.url], accessToken: "fontego_at_refused" } }));
     const proc = Bun.spawn(["bun", MAIN, "events", "--json"], { env: env(), stdout: "pipe", stderr: "pipe" });
-    const reader = proc.stdout.getReader();
-    let buf = "";
-    while (!buf.includes("\n")) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += new TextDecoder().decode(value);
+    try {
+      const reader = proc.stdout.getReader();
+      let buf = "";
+      while (!buf.includes("\n")) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += new TextDecoder().decode(value);
+      }
+      expect(JSON.parse(buf.split("\n")[0]!).type).toBe("ready");
+      proc.kill("SIGINT");
+      expect(await proc.exited).toBe(0);
+    } finally {
+      if (proc.exitCode === null) proc.kill("SIGKILL"); // failing half way leaves nothing connecting for ever
     }
-    expect(JSON.parse(buf.split("\n")[0]!).type).toBe("ready");
-    proc.kill("SIGINT");
-    expect(await proc.exited).toBe(0);
     expect(credentials()[s.url].accessToken).not.toBe("fontego_at_refused");
   }, 30_000);
 
