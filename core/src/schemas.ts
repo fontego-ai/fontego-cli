@@ -436,6 +436,16 @@ export const PathRulesResetQuery = z.object({ kind: z.enum(["protected", "reject
 /** Deleting a workspace for good: its id, typed again. */
 export const DeleteWorkspaceBody = z.object({ confirm: z.string().optional() });
 
+/** Workspaces whose repositories to pack now (every one when none is named), and whether whole again */
+export const RepackBody = z.object({
+  workspaces: z
+    .union([z.array(z.string()), z.string()])
+    .transform((v) => [...new Set((typeof v === "string" ? v.split(",") : v).map((s) => s.trim()).filter(Boolean))])
+    .pipe(z.array(Slug))
+    .optional(),
+  full: z.boolean().optional(),
+});
+
 // --- Writing: a change set is a list of operations on whole files ---
 
 export const MAX_OPS = 1000;
