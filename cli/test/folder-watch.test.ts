@@ -2,10 +2,10 @@
 // walks, so a project whose rules leave node_modules out doesn't spend the person's inotify watches on it.
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { FolderWatch, LOOK_AGAIN_MS, lossyEvents } from "../src/sync/folder-watch.ts";
+import { FolderWatch } from "../src/sync/folder-watch.ts";
 import type { LocalEntry } from "../src/sync/local.ts";
 
 let root: string;
@@ -69,9 +69,8 @@ async function settled(w: FolderWatch) {
   return w;
 }
 
-/** Without the round a moment after (lossy, tried on its own below), so that only the event itself counts. */
 async function start(perFolder = true) {
-  fw = new FolderWatch(root, () => tracked, () => changes++, { perFolder, lossy: false });
+  fw = new FolderWatch(root, () => tracked, () => changes++, { perFolder });
   await fw.start();
   return settled(fw);
 }
@@ -169,11 +168,6 @@ describe("one folder at a time", () => {
   });
 });
 
-/**
- * Lets the first batch of a recursive watch go by. On macOS it brings events from just before the watch started, and
- * Bun 1.3 keeps one event of each kind per batch (oven-sh/bun#36328), so a change made right away can be lost in it.
- * fontego watch doesn't count on that one: its first round scans the folder after the watch starts.
- */
 describe("one recursive watch (macOS and Windows)", () => {
   test("Windows, once the folder is removed, names the folder itself, again and again: each counts", async () => {
     const w = await start(false);
@@ -187,29 +181,46 @@ describe("one recursive watch (macOS and Windows)", () => {
     expect(await counts("notes/sub/a.md")).toBe(true);
     expect(await counts("node_modules/pkg3/lib/deep/index.js")).toBe(false);
   });
+
+  test("this copy's own files and the ignored ones at the top start nothing", async () => {
+    // Files at the top, which no folder's own change comes with (Windows tells of those too).
+    put(".fontegoignore", "*.log\n");
+    put("debug.log");
+    put(".fontego/state.json", "{}\n");
+    await start(false);
+    put("debug.log", "y\n");
+    put(".fontego/state.json", "{\"x\":1}\n");
+    put("trace.log", "y\n");
+    expect(await until(() => changes > 0, 1500)).toBe(false);
+  });
 });
 
-describe("where the system drops events (macOS with Bun 1.3)", () => {
-  test("only there: Bun 1.4 passes on every event", () => {
-    expect([lossyEvents("darwin", "1.3.14"), lossyEvents("darwin", "1.4.5"), lossyEvents("linux", "1.3.14"), lossyEvents("win32", "1.3.14")]).toEqual([true, false, false, false]);
-  });
-
-  for (const lossy of [true, false]) {
-    test(`an event that doesn't count on its own ${lossy ? "makes a round look a moment later, once for all of them" : "is left there where none get lost"}`, async () => {
-      // Files at the top, which no folder's own change comes with (Windows tells of those too).
-      put(".fontegoignore", "*.log\n");
-      put("debug.log");
-      put(".fontego/state.json", "{}\n");
-      fw = new FolderWatch(root, () => tracked, () => changes++, { perFolder: false, lossy });
-      await fw.start();
-      await settled(fw);
-      put("debug.log", "y\n");
-      put(".fontego/state.json", "{}\n");
-      put("trace.log", "y\n");
-      expect(await until(() => changes > 0, 300)).toBe(false); // not right away
-      expect(await until(() => changes > 0, LOOK_AGAIN_MS + 1500)).toBe(lossy);
-      await Bun.sleep(LOOK_AGAIN_MS + 300);
-      expect(changes).toBe(lossy ? 1 : 0);
+/**
+ * fontego watch counts on the system telling of every change, each by its name: it leaves out the events of this copy's
+ * own files and of ignored paths, which is right only if none of them stands for others the system dropped. Bun 1.3.14
+ * dropped them on macOS: it told of about one file per 40 ms (oven-sh/bun#39070, fixed in Bun 1.4.0), and of 80 files
+ * written 25 ms apart, of 42.
+ */
+describe("every change is told", () => {
+  for (const recursive of [true, false]) {
+    test(`by ${recursive ? "one recursive watch" : "the watch on one folder"}: 80 files written 25 ms apart, each by its name`, async () => {
+      const seen = new Set<string>();
+      const w = watch(recursive ? root : join(root, "notes"), { recursive }, (_event, name) => {
+        if (name) seen.add(String(name).split("\\").join("/"));
+      });
+      try {
+        if (process.platform === "darwin") await Bun.sleep(500); // macOS's watch begins a moment after
+        const want: string[] = [];
+        for (let i = 0; i < 80; i++) {
+          put(`notes/f${i}.md`, `${i}\n`);
+          want.push(recursive ? `notes/f${i}.md` : `f${i}.md`);
+          await Bun.sleep(25);
+        }
+        await until(() => want.every((n) => seen.has(n)), 5000);
+        expect(want.filter((n) => !seen.has(n))).toEqual([]);
+      } finally {
+        w.close();
+      }
     });
   }
 });
