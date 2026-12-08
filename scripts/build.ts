@@ -8,9 +8,10 @@
 // dist/npm/       fontego (a small launcher, what `npm i -g fontego` installs) and @fontego/cli-<os>-<arch> (one
 //                 executable each, for npm to pick by its os and cpu fields). `npm publish` each folder, launcher last.
 //
-// Bun cross-compiles every system from any of them. macOS: the arm64 executable is signed ad hoc (by Bun, with its
-// page hashes written again here), the x64 one isn't signed (macho.ts says why); neither is notarized, which takes
-// Apple's tools and a paid Apple developer account.
+// Bun cross-compiles every system from any of them, and each executable carries the Bun that built it: so a build runs
+// only on the Bun this repository names (`engines.bun` in package.json), the one the release's checks ran with. macOS:
+// the arm64 executable is signed ad hoc (by Bun, with its page hashes written again here), the x64 one isn't signed
+// (macho.ts says why); neither is notarized, which takes Apple's tools and a paid Apple developer account.
 
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -27,6 +28,8 @@ import { releaseFile, TARGETS, type Target } from "./targets.ts";
 const OWN_FOLDER = ["--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig", "--no-compile-autoload-tsconfig", "--no-compile-autoload-package-json"];
 
 const ROOT = resolve(import.meta.dir, "..");
+const BUN: string = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).engines.bun;
+if (Bun.version !== BUN) throw new Error(`fontego is built with Bun ${BUN} (engines.bun in package.json), not ${Bun.version}: each executable carries the Bun that builds it.`);
 const { values } = parseArgs({ options: { only: { type: "string" }, out: { type: "string", default: "dist" } } });
 const only = values.only?.split(",");
 const targets = only ? TARGETS.filter((t) => only.includes(t.id)) : TARGETS;

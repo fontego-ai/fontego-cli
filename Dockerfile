@@ -7,7 +7,7 @@
 # the machine that builds the image: Bun cross-compiles for the image's architecture, and the last stage only copies
 # files, so building for another architecture needs no emulation.
 #   docker build -t fontego .
-FROM --platform=$BUILDPLATFORM oven/bun:1.3.14-slim AS build
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.5-slim AS build
 ARG TARGETARCH
 WORKDIR /src
 COPY package.json bun.lock ./

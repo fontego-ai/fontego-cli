@@ -231,7 +231,9 @@ and scripts explore workspaces and keep a local folder in sync. The server and t
   The launcher's `mcpName` (`ai.fontego/fontego`) lets fontego-app's entry in the official MCP Registry list it as the
   stdio proxy (`npx fontego mcp proxy`): the registry checks that npm's package names the entry before listing it.
   `install.sh` (Linux and macOS, no sudo) checks the download against `SHA256SUMS`. The version is written once, in
-  `cli/package.json` (`version.ts`).
+  `cli/package.json` (`version.ts`). Each executable carries the Bun that builds it, so the build runs only on the
+  repository's Bun: `engines.bun` in `package.json`, which every workflow reads (setup-bun's `bun-version-file`); a new
+  Bun is that line, `@types/bun` and the `Dockerfile`'s base, and `cli/test/bun-version.test.ts` checks they agree.
 - **`core` is the contract.** The API types, the path rules (`normalizePath`, with the names Windows and macOS take for
   `.git` and `.fontego`; `symlinkTarget`, where a link may point) and the Git blob hash (`blobHash`) must
   give the same result on the server and in every client. A change here is a change to the API: update `fontego-app`
@@ -312,7 +314,7 @@ bun run build --only linux-x64 --out /tmp/fontego-dist
   `npm view` shows it, and publishing it again then fails with 409). The artifact is kept 14 days. 0.1.0 to 0.3.0
   went out by hand, from a local build; `fontego@0.0.0`, which only held the name, is deprecated.
   `https://fontego.ai/install.sh` redirects to the latest release's `install.sh`. macOS: Bun signs the arm64
-  executable ad hoc, as an arm64 Mac requires, but writes the hash of the last page of the code wrong (Bun 1.3.14: it
+  executable ad hoc, as an arm64 Mac requires, but writes the hash of the last page of the code wrong (Bun 1.3: it
   hashes it as a whole page), so `codesign --verify` and Gatekeeper call the signature invalid; the build writes those
   hashes again (`rehashPages` in `scripts/macho.ts`), which an ad hoc signature allows, and checks them all
   (`badPages`). The x64 one would keep the Bun runtime's own signature, which no longer matches the file (a Mac kills
@@ -368,4 +370,4 @@ bun run build --only linux-x64 --out /tmp/fontego-dist
   (`NO_AGENT` in `cli.test.ts`), whatever runs them, unless a test names one: its name would land in every commit. They set
   `FONTEGO_CREDENTIAL_STORE=file` and `FONTEGO_BROWSER=none`, so they never write to the keychain or open a browser;
   `login.test.ts` plays the browser itself.
-- Bun 1.3.14, and git 2.38 or newer for the server.
+- Bun 1.4.5 (`engines.bun` in `package.json`), and git 2.38 or newer for the server.
