@@ -175,6 +175,18 @@ describe("one recursive watch (macOS and Windows)", () => {
     expect(changes).toBe(3);
   });
 
+  test("a folder's own change, which Windows tells of too, is matched as the folder", async () => {
+    put(".fontegoignore", "node_modules/\nbuild/\n");
+    put("build"); // a file: a rule for folders doesn't leave it out
+    const w = await start(false);
+    for (const name of ["node_modules", "node_modules\\pkg3", "node_modules\\pkg3\\lib"]) (w as any).event("", name);
+    expect(changes).toBe(0);
+    (w as any).event("", "notes");
+    expect(changes).toBe(1);
+    (w as any).event("", "build");
+    expect(changes).toBe(2);
+  });
+
   test("a change counts unless the rules ignore it", async () => {
     const w = await start(false);
     expect(w.watched()).toEqual([]);
@@ -198,8 +210,8 @@ describe("one recursive watch (macOS and Windows)", () => {
 /**
  * fontego watch counts on the system telling of every change, each by its name: it leaves out the events of this copy's
  * own files and of ignored paths, which is right only if none of them stands for others the system dropped. Bun 1.3.14
- * dropped them on macOS: it told of about one file per 40 ms (oven-sh/bun#39070, fixed in Bun 1.4.0), and of 80 files
- * written 25 ms apart, of 42.
+ * dropped them: on macOS it told of about one file per 40 ms (oven-sh/bun#39070, fixed in Bun 1.4.0), and of 80 files
+ * written 25 ms apart, of 42; on Windows, of one change in each batch the system gave it.
  */
 describe("every change is told", () => {
   for (const recursive of [true, false]) {

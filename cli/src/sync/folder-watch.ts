@@ -8,7 +8,7 @@
 // has (an ignore rule only keeps new files back). It adds and drops them as folders come and go and as the rules
 // change. On macOS and Windows one recursive watch is one handle for the whole tree, so that is what it uses there.
 
-import { watch as fsWatch, type FSWatcher } from "node:fs";
+import { lstatSync, watch as fsWatch, type FSWatcher } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { IGNORE_FILE, loadIgnoreRules, MACHINE_IGNORE, STATE_DIR, type IgnoreRules } from "./ignore.ts";
@@ -171,8 +171,23 @@ export class FolderWatch {
     if (isRulesFile(path)) void this.reloadRules();
     if (inState(path)) return;
     if (this.perFolder) void this.folderChanged(path);
-    if (this.rules.match(path, false).ignored && !own(this.tracked(), path.normalize("NFC"))) return;
+    if (this.ignored(path) && !own(this.tracked(), path.normalize("NFC"))) return;
     this.onChange();
+  }
+
+  /**
+   * Whether the rules leave a path out, as the folder it is when it is one: Windows tells of a folder's own change too
+   * (its time moves when something inside it changes), and a rule for folders only, such as `node_modules/`, leaves
+   * out the folder but not a file of that name. Looked at on disk only when that makes the difference.
+   */
+  private ignored(path: string): boolean {
+    if (this.rules.match(path, false).ignored) return true;
+    if (!this.rules.match(path, true).ignored) return false;
+    try {
+      return lstatSync(join(this.root, path)).isDirectory();
+    } catch {
+      return false; // gone: count it, and the round looks
+    }
   }
 
   /** A folder appeared, went away or was renamed: the watched ones follow. */
