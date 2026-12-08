@@ -172,8 +172,21 @@ describe("sync between two copies", () => {
     await B.sync();
     expect(lstatSync(join(B.root, "start-here.md")).isSymbolicLink()).toBe(true);
     expect(readlinkSync(join(B.root, "start-here.md"))).toBe("guide.md");
-    expect(lstatSync(join(B.root, "tools/run.sh")).mode & 0o111).toBeGreaterThan(0);
+    // Windows has no executable bit to set or to read: the next test is what counts there.
+    if (process.platform !== "win32") expect(lstatSync(join(B.root, "tools/run.sh")).mode & 0o111).toBeGreaterThan(0);
     expect([...readFileSync(join(B.root, "logo.bin"))]).toEqual([0, 255, 1, 2, 0]);
+  });
+
+  test("an executable of the workspace stays one when a copy edits it, also on Windows, which keeps no such bit", async () => {
+    const meta = async () => (await s.call(ana.token, "GET", "/v1/workspaces/team/files/tools/deploy.sh?meta=1")).data;
+    expect((await s.call(ana.token, "PUT", "/v1/workspaces/team/files/tools/deploy.sh", { content: "#!/bin/sh\necho one\n", mode: "100755" })).status).toBe(201);
+    await B.sync();
+    expect(B.state.files["tools/deploy.sh"]!.mode).toBe("100755");
+    if (process.platform !== "win32") expect(lstatSync(join(B.root, "tools/deploy.sh")).mode & 0o111).toBeGreaterThan(0);
+    write(B, "tools/deploy.sh", "#!/bin/sh\necho two\n");
+    expect((await B.sync()).pushed).toEqual([expect.objectContaining({ path: "tools/deploy.sh" })]);
+    expect(await meta()).toMatchObject({ hash: blobHash(new TextEncoder().encode("#!/bin/sh\necho two\n")), mode: "100755" });
+    expect((await B.sync()).pushed).toEqual([]);
   });
 
   test("every byte survives the trip: Latin-1, a BOM, binary without a NUL", async () => {

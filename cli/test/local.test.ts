@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { conflictName, isConflictCopy, readBytes, readEntry, removeLocal, replaceIf, SwappedError, UnsafePathError, writeLocal } from "../src/sync/local.ts";
+import { conflictName, fileMode, isConflictCopy, readBytes, readEntry, removeLocal, replaceIf, SwappedError, UnsafePathError, writeLocal } from "../src/sync/local.ts";
 import { normalizePath } from "@fontego/core";
 
 let outer: string;
@@ -189,6 +189,16 @@ describe("conflict copy names", () => {
       expect(Buffer.byteLength(name.slice(name.lastIndexOf("/") + 1))).toBeLessThanOrEqual(250);
       expect(isConflictCopy(name)).toBe(true);
     }
+  });
+});
+
+describe("a file's mode", () => {
+  test("from its executable bit; on Windows, which keeps none, the one the workspace gave it", () => {
+    expect(fileMode({ mode: 0o100755 }, undefined, "linux")).toBe("100755");
+    expect(fileMode({ mode: 0o100644 }, "100755", "darwin")).toBe("100644"); // the person took the bit away
+    expect(fileMode({ mode: 0o100666 }, "100755", "win32")).toBe("100755");
+    expect(fileMode({ mode: 0o100666 }, "100644", "win32")).toBe("100644");
+    expect(fileMode({ mode: 0o100777 }, undefined, "win32")).toBe("100644"); // a new file
   });
 });
 

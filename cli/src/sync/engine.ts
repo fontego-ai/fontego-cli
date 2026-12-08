@@ -1001,6 +1001,6 @@ export async function localStatus(root: string, state: SyncState) {
     /** Files in the workspace that the rules match: they keep syncing */
     trackedIgnored: scanned.trackedIgnored,
     /** Ignore files that couldn't be read (a symlink, not a plain file), or only in part: the rest doesn't count */
-    rulesNotRead: rules.problems,
+    rulesNotRead: [...rules.problems].sort((a, b) => a.source.localeCompare(b.source)),
   };
 }
