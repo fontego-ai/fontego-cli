@@ -119,8 +119,19 @@ jobs:
             exit 1
           fi
           docker run --rm fontego:release-check help >/dev/null
-          # Any user, not only the image's: a CI job often runs as the owner of the folder it mounts.
+          # Any user, not only the image's: a CI job often runs as the owner of the folder it mounts. It writes its
+          # configuration, and the record of its copies, in /config, and a volume there keeps them for the next run.
           docker run --rm --user 4321:4321 fontego:release-check help >/dev/null
+          docker volume create fontego-release-check >/dev/null
+          docker run --rm --user 4321:4321 -v fontego-release-check:/config --entrypoint sh fontego:release-check \
+            -c 'mkdir -p "$XDG_CONFIG_HOME/fontego/copies" && echo kept >"$XDG_CONFIG_HOME/fontego/copies/check"'
+          kept=$(docker run --rm --user 4321:4321 -v fontego-release-check:/config --entrypoint cat fontego:release-check \
+            /config/fontego/copies/check)
+          docker volume rm fontego-release-check >/dev/null
+          if [ "$kept" != kept ]; then
+            echo "::error::The image's /config isn't written by any user, or a volume there doesn't keep it"
+            exit 1
+          fi
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:

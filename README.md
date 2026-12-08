@@ -28,11 +28,14 @@ scoop install fontego/fontego
 `fontego setup` puts a short skill where Claude Code, Codex, GitHub Copilot CLI, OpenCode, Cursor and Gemini CLI look
 for skills; it tells them to run `fontego help --agent`, which always matches your CLI and your server.
 
-In a container, for CI jobs and machines without Node (Linux, x64 and arm64):
+In a container, for CI jobs and machines without Node (Linux, x64 and arm64). Its configuration lives in `/config`;
+give it a volume there, so that a copy cloned in one run is still this machine's in the next one, where it syncs:
 
 ```bash
-docker run --rm -e FONTEGO_URL=https://fontego.example.org -e FONTEGO_TOKEN -v "$PWD:/work" \
+docker run --rm -e FONTEGO_URL=https://fontego.example.org -e FONTEGO_TOKEN -v fontego:/config -v "$PWD:/work" \
   ghcr.io/fontego-ai/fontego clone handbook
+docker run --rm -e FONTEGO_URL=https://fontego.example.org -e FONTEGO_TOKEN -v fontego:/config -v "$PWD:/work" \
+  -w /work/handbook ghcr.io/fontego-ai/fontego sync
 ```
 
 Besides the commands for a synced folder, `fontego` runs the ones your server declares, so a newer server brings its

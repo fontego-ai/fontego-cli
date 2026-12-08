@@ -11,7 +11,7 @@
     },
     "cli": {
       "name": "@fontego/cli",
-      "version": "0.3.0",
+      "version": "0.4.1",
       "bin": {
         "fontego": "src/main.ts",
       },
