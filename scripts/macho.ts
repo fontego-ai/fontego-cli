@@ -1,11 +1,12 @@
 // The code signature of a macOS executable (a 64-bit Mach-O), for the release build.
 //
 // Bun cross-compiles a macOS executable by adding the program to its own runtime. For arm64 it signs the result ad
-// hoc, as macOS requires there, but hashes the last page of the code wrong (`rehashPages`), so the release writes those
-// hashes again. For x64 it keeps the runtime's own signature (Oven's, with the hardened runtime), which no longer
-// matches the file: macOS would kill the program as soon as it ran a page that doesn't match. An Intel Mac, or Rosetta
-// on Apple silicon, runs an unsigned program, so the release takes that signature out (as Apple's
-// `codesign --remove-signature` does, and as Go leaves its own x64 binaries).
+// hoc, as macOS requires there, and the release checks that every page's hash is the one macOS computes (`badPages`):
+// Bun 1.3 hashed the last page of the code wrong, and `codesign --verify` and Gatekeeper then call the signature
+// invalid. For x64 it keeps the runtime's own signature (Oven's, with the hardened runtime), which no longer matches
+// the file: macOS would kill the program as soon as it ran a page that doesn't match. An Intel Mac, or Rosetta on Apple
+// silicon, runs an unsigned program, so the release takes that signature out (as Apple's `codesign --remove-signature`
+// does, and as Go leaves its own x64 binaries).
 
 import { createHash } from "node:crypto";
 
@@ -106,7 +107,6 @@ interface CodeDirectory {
   hashSize: number;
   algorithm: string;
   pageSize: number;
-  adhoc: boolean;
 }
 
 const HASHES: Record<number, string> = { 1: "sha1", 2: "sha256", 3: "sha256", 4: "sha384" };
@@ -133,7 +133,6 @@ function codeDirectories(b: Buffer): CodeDirectory[] {
       hashSize: b[at + 36]!,
       algorithm,
       pageSize: log ? 2 ** log : Infinity,
-      adhoc: (b.readUInt32BE(at + 12) & CS_ADHOC) !== 0,
     });
   }
   return out;
@@ -146,7 +145,12 @@ function pageHash(b: Buffer, cd: CodeDirectory, page: number): Buffer {
   return createHash(cd.algorithm).update(b.subarray(start, end)).digest().subarray(0, cd.hashSize);
 }
 
-/** The pages whose hash in the signature isn't the one macOS computes: none, in a signature macOS takes as valid */
+/**
+ * The pages whose hash in the signature isn't the one macOS computes: none, in a signature macOS takes as valid. macOS
+ * hashes the last page of the code only up to the end of the code (Bun 1.3 hashed it as a whole page, with the
+ * signature's bytes taken as zeros: a Mac still ran it, but `codesign --verify` said "code or signature have been
+ * modified").
+ */
 export function badPages(b: Buffer): number[] {
   const bad = new Set<number>();
   for (const cd of codeDirectories(b)) {
@@ -155,23 +159,4 @@ export function badPages(b: Buffer): number[] {
     }
   }
   return [...bad].sort((x, y) => x - y);
-}
-
-/**
- * The same executable with the hash of every page of its ad hoc signature as macOS computes it. Bun 1.3.14 hashes the
- * last page of the code, which ends partway through it, as a whole page, with the signature's bytes taken as zeros;
- * macOS hashes only up to the end of the code. A Mac still runs it (the page is never run), but `codesign --verify`
- * and Gatekeeper call the signature invalid ("code or signature have been modified"). An ad hoc signature has nothing
- * else that depends on those hashes (no certificate signs them), so writing them again makes it whole. Refuses a
- * signature made with a certificate, which this would break.
- */
-export function rehashPages(b: Buffer): Buffer {
-  const cds = codeDirectories(b);
-  if (cds.some((cd) => !cd.adhoc)) throw new Error("its signature isn't ad hoc: a certificate signs its hashes");
-  const out = Buffer.from(b);
-  for (const cd of cds) {
-    if (cd.codeLimit > codeSignature(b)!.offset) throw new Error("its code runs into its signature");
-    for (let p = 0; p < cd.slots; p++) pageHash(out, cd, p).copy(out, cd.hashes + p * cd.hashSize);
-  }
-  return out;
 }

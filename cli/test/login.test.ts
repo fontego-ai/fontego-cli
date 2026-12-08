@@ -521,10 +521,12 @@ describe("opening the browser", () => {
     const log = join(own, "opened.log");
     writeFileSync(join(own, "browser.sh"), `#!/bin/sh\nprintf '%s\\n' "$@" >> '${log}'\n`, { mode: 0o755 });
     const proc = Bun.spawn(["bun", MAIN, "open", "notes"], { env: env({ ...here, FONTEGO_BROWSER: join(own, "browser.sh") }), stdout: "pipe", stderr: "pipe" });
-    for (let i = 0; !existsSync(log) && i < 100; i++) await Bun.sleep(50);
+    // The shell makes the file before it writes the line: wait for the whole line
+    const opened = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
+    for (let i = 0; !opened().endsWith("\n") && i < 100; i++) await Bun.sleep(50);
 
     // What the browser was given: a page of ours, not the link
-    const argv = readFileSync(log, "utf8").trim().split("\n");
+    const argv = opened().trim().split("\n");
     expect(argv).toEqual([expect.stringMatching(/^file:\/\/.*\.html$/)]);
     expect(argv[0]).not.toContain("code=");
     const page = fileURLToPath(argv[0]!);

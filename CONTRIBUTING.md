@@ -11,7 +11,8 @@ any other: you answer for what you send, you have read it, and its tests pass. H
 
 The tests run the commands against a real server, started from [fontego-app](https://github.com/fontego-ai/fontego-app)
 next to this repository (or from `FONTEGO_APP_DIR`), which in turn takes `@fontego/core` from here. Clone both side by
-side and use the `main` of both. You need [Bun](https://bun.sh) 1.3.14 and git 2.38 or newer.
+side and use the `main` of both. You need [Bun](https://bun.sh) 1.4.5, the one `engines.bun` in `package.json` names
+(the release's executables are built with it), and git 2.38 or newer.
 
 ```sh
 git clone https://github.com/fontego-ai/fontego-cli.git

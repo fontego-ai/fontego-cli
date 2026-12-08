@@ -343,7 +343,7 @@ export class SyncEngine {
 
   /**
    * Saves the state, if the folder still is this copy (ensureCopy): a removed folder isn't made again. Only when it
-   * changed: each write is an event for `fontego watch`, which on macOS may look again for it (folder-watch.ts).
+   * changed: a round that changed nothing leaves the folder as it was.
    */
   private async save() {
     await this.ensureCopy();
