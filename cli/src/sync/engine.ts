@@ -60,6 +60,12 @@ export interface SyncReport {
    * rules no longer ignore them.
    */
   leftOnServer: Array<{ path: string; rule: IgnoreRule; mine?: true }>;
+  /**
+   * Files of this copy that a server admin took out of the workspace's whole history, said in this round: they stay
+   * here and are never sent (set aside, `removed`), until they are gone from here. Not a failure: nothing to do, unless
+   * the person wants them out of the folder.
+   */
+  removed: string[];
   invalid: string[];
   /**
    * Folders and files here that couldn't be read. Nothing under them is sent or deleted, and the server's changes to
@@ -121,6 +127,23 @@ const isRulesFile = (path: string) => path === IGNORE_FILE || path.endsWith(`/${
  * token or a connected app never writes one). Kept with who was refused (`by`), and sent again as soon as that changes.
  */
 const WHO_DECIDES = new Set(["path_protected"]);
+
+/** The server's code for a file whose content a server admin took out of the workspace's history */
+export const REMOVED_FROM_HISTORY = "removed_from_history";
+
+/** Why a file taken out of the workspace's history stays here, unsent */
+const REMOVED_REASON =
+  "a server admin took it out of the workspace's whole history, so it is never sent; it stays here, and only here. Move it out of the folder if you keep it, or delete it.";
+
+/** Which of a list of files and folders a path falls under: itself, or a folder above it. */
+function underAny(paths: string[]): (path: string) => boolean {
+  const set = new Set(paths);
+  return (path) => {
+    if (set.has(path)) return true;
+    for (let i = path.lastIndexOf("/"); i > 0; i = path.lastIndexOf("/", i - 1)) if (set.has(path.slice(0, i))) return true;
+    return false;
+  };
+}
 
 /** What it takes for a file of the server's that can't be here to come down, in words. */
 export function whatItTakes(k: Skipped): string {
@@ -249,7 +272,7 @@ interface Outgoing {
 }
 
 function emptyReport(): SyncReport {
-  return { head: null, pulled: [], pushed: [], conflicts: [], skipped: [], setAside: [], leftOnServer: [], invalid: [], unreadable: [], unsentLinks: [], codeFiles: [], held: [], pending: 0, readOnly: false };
+  return { head: null, pulled: [], pushed: [], conflicts: [], skipped: [], setAside: [], leftOnServer: [], removed: [], invalid: [], unreadable: [], unsentLinks: [], codeFiles: [], held: [], pending: 0, readOnly: false };
 }
 
 /** A round holds deletions back when at least this many files would go at once, and at least half of the copy. */
@@ -334,6 +357,12 @@ export class SyncEngine {
    */
   async restoreDeleted(): Promise<string[]> {
     await this.ensureCopy();
+    // The whole workspace is listed again, which takes away here what it doesn't have: first, what was taken out of its
+    // history since this copy's base is set aside, so it stays
+    if (this.state.head) {
+      const res = await this.client.sync(this.state.workspace, this.state.head);
+      if (res.removed?.length) await this.setAsideRemoved(res.removed, emptyReport());
+    }
     const { deleted } = await localStatus(this.root, this.state);
     if (!deleted.length) return [];
     for (const path of deleted) delete this.state.files[path];
@@ -343,11 +372,37 @@ export class SyncEngine {
   }
 
   /**
+   * Paths a server admin took out of the workspace's history since this copy's base: every file here under them, the
+   * ones it tracked and any it never sent, stays here, set aside for good: never sent, and never deleted by a sync,
+   * whatever comes later (a reset, sync --restore). One it tracked and deleted here is forgotten: it is gone both ways.
+   */
+  private async setAsideRemoved(removed: string[], report: SyncReport) {
+    const under = underAny(removed);
+    const scanned = await scan(this.root, await loadIgnoreRules(this.root), this.state.files);
+    const paths = new Set([...Object.keys(this.state.files), ...scanned.files.keys()].filter(under));
+    for (const path of [...paths].sort()) {
+      const here = scanned.files.get(path);
+      const tracked = own(this.state.files, path);
+      delete this.state.files[path];
+      // Not seen because its folder can't be read now: kept aside as it was tracked
+      if (!here && !insideUnreadable(scanned.unreadable, path)) continue;
+      this.state.skipped[path] = { hash: here?.hash ?? tracked!.hash, reason: REMOVED_REASON, code: REMOVED_FROM_HISTORY, removed: true };
+      report.removed.push(path);
+    }
+  }
+
+  /**
    * Sets a file aside after a refusal of this content, with when to try it again. Says whether it is the same refusal
    * as before (this content, for the same reason), which is nothing new.
    */
   private skip(path: string, hash: string, why: Refusal, by?: Sender): boolean {
     const before = own(this.state.skipped, path);
+    // Taken out of the workspace's history: set aside for good, and no longer this copy's to send or to delete
+    if (why.code === REMOVED_FROM_HISTORY) {
+      delete this.state.files[path];
+      this.state.skipped[path] = { hash, ...why, removed: true };
+      return !!before?.removed;
+    }
     const sameContent = !!before && !before.down && before.hash === hash;
     const tries = sameContent ? (before.tries ?? 0) + 1 : 1;
     const entry: Skipped = { hash, ...why, retryAt: new Date(this.now() + retryDelay(tries)).toISOString(), tries, ...(by ? { by } : {}) };
@@ -492,6 +547,7 @@ export class SyncEngine {
     }
     if (!res.reset && res.head === this.state.head) return;
 
+    if (res.removed?.length) await this.setAsideRemoved(res.removed, report);
     const remote = new Map<string, { hash: string; mode: string } | null>();
     for (const c of res.changes) remote.set(c.path, c.status === "put" ? { hash: c.hash!, mode: c.mode ?? "100644" } : null);
     if (res.reset) {
@@ -543,7 +599,7 @@ export class SyncEngine {
     if (insideUnreadable(scanned.unreadable, path)) return true;
     // Listed again: what was set aside for it is superseded by what happens now.
     const setAside = own(this.state.skipped, path);
-    if (setAside?.down) delete this.state.skipped[path];
+    if (setAside?.down || setAside?.removed) delete this.state.skipped[path];
     try {
       await this.pullOne(report, path, r, scanned.files, rules, head, setAside);
     } catch (e) {
@@ -712,6 +768,18 @@ export class SyncEngine {
       this.state.files[path] = l; // already identical
       return;
     }
+    if (l && !s && before?.removed) {
+      // Taken out of the history and kept here, and now the workspace has that path again: both stay. The workspace's
+      // comes to its path, and the file here (as it is at that moment) to a conflict copy, still set aside for good
+      const f = await this.download(path, head, r.hash);
+      const done = await replaceIf(this.root, path, { bytes: f.bytes, mode: f.mode }, undefined, { who: this.state.user, keepAs: conflictName(path, this.state.user) });
+      if (done) this.state.files[path] = done.entry!;
+      const copy = done?.keptAs;
+      if (copy) this.state.skipped[copy] = { hash: l.hash, reason: REMOVED_REASON, code: REMOVED_FROM_HISTORY, removed: true };
+      const message = `${path} is in the workspace again, with other contents${copy ? `; yours, taken out of its history, is in "${copy}" and is never sent` : ""}.`;
+      report.conflicts.push({ path, reason: "exists", ...(copy ? { copy } : {}), message });
+      return;
+    }
     if (!changedHere) {
       if (await this.writeIfUnchanged(path, l, head, r.hash)) report.pulled.push({ path, status: "put" });
     }
@@ -753,6 +821,8 @@ export class SyncEngine {
       // Refused before with this same content: it waits until its retryAt (the rules may have changed by then), unless
       // the refusal depended on who sent it and someone else sends it now.
       const skip = own(this.state.skipped, path);
+      // Taken out of the workspace's history: never sent, whatever it holds now
+      if (skip?.removed && l) continue;
       if (skip && skip.hash === (l?.hash ?? "deleted") && skip.retryAt && Date.parse(skip.retryAt) > this.now() && !(await this.sentByAnother(skip))) continue;
       if (l || s) todo.push({ path, local: l, base: s });
     }
@@ -955,8 +1025,10 @@ export async function localStatus(root: string, state: SyncState) {
   const deleted: string[] = [];
   for (const [path, l] of scanned.files) {
     const s = own(state.files, path);
-    if (!s) added.push(path);
-    else if (!same(l, s)) modified.push(path);
+    // What was taken out of the workspace's history isn't new here: it is set aside for good (in skipped)
+    if (!s) {
+      if (!own(state.skipped, path)?.removed) added.push(path);
+    } else if (!same(l, s)) modified.push(path);
   }
   const unsent = new Set(scanned.unsentLinks.map((u) => u.path));
   for (const path of Object.keys(state.files)) {

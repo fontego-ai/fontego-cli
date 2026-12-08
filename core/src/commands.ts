@@ -188,7 +188,24 @@ export interface CommandDecl {
   beta?: BetaFeature;
   args?: CommandArg[];
   flags?: CommandFlag[];
+  /** Something that can't be undone, which the CLI asks for first (CommandConfirm) */
+  confirm?: CommandConfirm;
   output: CommandOutput;
+}
+
+/**
+ * A command that does something that can't be undone only with a flag, and without it answers what it would do. At a
+ * terminal where fontego may ask a person, given without `flag` nor `check`, the CLI sends it as it is, prints what it
+ * would do, asks to type `type`, and sends it again with `flag` on. Anyone else gets that first answer, which says how
+ * to do it; a CLI that doesn't know this does the same.
+ */
+export interface CommandConfirm {
+  /** The boolean flag that does it, without asking */
+  flag: string;
+  /** A boolean flag that only asks what it would do: given, nothing is asked */
+  check?: string;
+  /** What a person types to go on, from the command's values: {$WORKSPACE} */
+  type: Template;
 }
 
 /** What GET /v1/commands publishes: the declaration plus the request it makes. */

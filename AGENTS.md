@@ -160,6 +160,21 @@ and scripts explore workspaces and keep a local folder in sync. The server and t
     `fontego sync --allow-deletes` sends them (`EngineOptions.allowDeletes`), `fontego sync --restore` brings them
     back (`restoreDeleted`: the copy forgets them and lists the whole workspace again, so they come down). `watch`
     says so once, and again only when what is held changes.
+- **What a server admin took out of a workspace's history stays on the machine** (`fontego admin history remove`, on
+  the server since 2026-12-08). The server answers a sync from a base it rewrote with what changed since the commit
+  that base became, never a reset, plus `removed`, the paths taken out. Every file here under them, tracked or new,
+  edited or not, leaves `state.files` for `state.skipped` with `removed: true` and code `removed_from_history`
+  (`setAsideRemoved`): never sent, never deleted by a sync, named once (`SyncReport.removed`) and then in `fontego
+  status` as set aside, not as new. One deleted here is forgotten. `sync --restore` asks for `removed` before it lists
+  the whole workspace again, so it doesn't delete them either. If the workspace has one of those paths again, its file
+  comes to that path and the one here goes to a conflict copy, still set aside. The server refuses those contents at
+  any path (422 `removed_from_history`, set aside the same way by `skip`), which is how a fontego from before, which
+  never reads `removed`, keeps them too. While it runs, writes get 503 `history_rewriting` (exit 6, `watch` waits),
+  and a `history` event makes `watch` sync and `fontego events` say it. A declared command can ask the person to type
+  something before it runs (`confirm: { flag, check, type }`, checked by `checkCommand`: boolean flags of its own, a
+  one-line template of plain arguments, never raw): at a terminal, with neither flag, the CLI first sends the request
+  without the flag, prints the answer and asks for the text (`askText`); never when `canAsk` says no.
+  `cli/test/removals.test.ts`.
 - **The CLI says which agent runs it** (`fontego-agent` header: `FONTEGO_AGENT`, or the variables each agent sets in
   the commands it runs, such as `CLAUDECODE=1`; `agents.ts`), so the server's log reads "Ana, from claude-code". A
   label, never a permission. When an agent runs it, the general help and usage errors point it to `fontego help

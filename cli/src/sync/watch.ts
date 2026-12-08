@@ -288,7 +288,8 @@ export class Watcher {
           this.engine.state.workspace,
           (type, data) => {
             if (type === "ready") this.opts.onEvent?.("connected to live events");
-            if (type === "commit") this.schedule(200);
+            // A commit, or a history rewritten (paths taken out of it, or put back): what this copy has may change
+            if (type === "commit" || type === "history") this.schedule(200);
             if (type === "closed") {
               tooMany = true;
               this.opts.onEvent?.(`live events closed: ${(data as { message?: string }).message ?? "too many streams"}`);

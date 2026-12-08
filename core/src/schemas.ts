@@ -530,6 +530,27 @@ export const DeleteFilesBody = z.object({
   message: Text(10_000).optional(),
 });
 
+/** The most files and folders one removal from the history takes out. */
+export const MAX_REMOVAL_PATHS = 100;
+/** How long the copy of a repository from before a removal is kept, in days: by default and at most. */
+export const REMOVAL_COPY_DAYS = { default: 7, max: 30 } as const;
+
+/**
+ * Taking files and folders out of every commit of a workspace (server admins). Without `confirm`, it only says what it
+ * would take out; with it, it does. `keepDays`: how long the copy from before stays, to undo it (0: gone once done).
+ */
+export const RemoveFromHistoryBody = z.object({
+  paths: z.union([
+    z.array(z.string()).min(1, "name at least one file or folder").max(MAX_REMOVAL_PATHS, `at most ${MAX_REMOVAL_PATHS} at once`),
+    z.string(),
+  ]),
+  confirm: z.boolean().optional(),
+  /** Only say what it would take out, even with confirm */
+  check: z.boolean().optional(),
+  keepDays: z.number().int("a whole number of days").min(0).max(REMOVAL_COPY_DAYS.max, `at most ${REMOVAL_COPY_DAYS.max} days`).optional(),
+});
+export type RemoveFromHistoryRequest = z.input<typeof RemoveFromHistoryBody>;
+
 export const FileMoveBody = z.object({ from: z.string(), to: z.string(), baseHash: z.string().optional(), message: Text(10_000).optional() });
 
 // --- Editing one file by pieces: an exact text becomes another, without sending the whole file ---

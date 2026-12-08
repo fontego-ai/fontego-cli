@@ -9,7 +9,7 @@ import { instanceByUrl, KEYCHAIN_UNAVAILABLE } from "../config.ts";
 import type { Connection } from "../connect.ts";
 import { choose } from "../picker.ts";
 import { bindCopy, forgetRecord, listRecords, NotAcceptedError, recordOf, saveRecord, verdict, type CopyRecord } from "../sync/copies.ts";
-import { localStatus, ruleText, SyncEngine, whatItTakes, type EngineOptions, type SyncReport } from "../sync/engine.ts";
+import { localStatus, REMOVED_FROM_HISTORY, ruleText, SyncEngine, whatItTakes, type EngineOptions, type SyncReport } from "../sync/engine.ts";
 import { loadIgnoreRules, type IgnoreMatch } from "../sync/ignore.ts";
 import { isConflictCopy, own, runsCodeHere, scan } from "../sync/local.ts";
 import { CopyGoneError, findRoot, loadState, newState, saveState, statePath, type IgnoreRule, type SyncState } from "../sync/state.ts";
@@ -79,11 +79,16 @@ function takeOutNotes(workspace: string, head: string | null, files: Array<{ pat
 function describeSyncIssues(r: SyncReport): string[] {
   const lines: string[] = [];
   for (const c of r.conflicts) lines.push(`! ${c.message}`);
+  // Taken out of the workspace's history by a server admin: they stay here, never sent. Said once.
+  if (r.removed.length) {
+    const names = `${r.removed.slice(0, 3).join(", ")}${r.removed.length > 3 ? ` and ${r.removed.length - 3} more` : ""}`;
+    lines.push(`taken out of the workspace's history: ${names}. They stay here and are never sent; move them out of the folder if you keep them, or delete them.`);
+  }
   // What the rules here leave in the workspace, the first time: not a failure, but the person should know.
   lines.push(...leftOnServerLines(r.leftOnServer, "left on the server "));
   // The server's hint goes with its refusal: for a protected or rejected path, the pattern it matches.
   for (const s of r.skipped) lines.push(`skipped ${s.path}: ${s.reason}${s.hint ? ` ${s.hint}` : ""}`);
-  if (r.skipped.some((s) => s.code)) lines.push(KEEP_IT_HERE);
+  if (r.skipped.some((s) => s.code && s.code !== REMOVED_FROM_HISTORY)) lines.push(KEEP_IT_HERE);
   for (const p of r.invalid) lines.push(`skipped ${p}: this name can't be synced`);
   for (const u of r.unreadable) lines.push(`can't read ${u.path} (${u.reason}): left as it was, nothing in it sent or deleted`);
   for (const l of r.unsentLinks) lines.push(`not sent ${l.path}: ${l.reason}`);
@@ -332,7 +337,7 @@ export const folderCommands: Builtin[] = [
         const notes = takeOutNotes(state.workspace, state.head, trackedIgnored);
         const rulesNotRead = st.rulesNotRead.map((p) => `note: ${p.source}: ${p.reason}.`);
         // Only under what the server refused (it has a code), as sync says it
-        const refused = Object.values(st.skipped).some((k) => !k.down && k.code) ? [KEEP_IT_HERE] : [];
+        const refused = Object.values(st.skipped).some((k) => !k.down && !k.removed && k.code) ? [KEEP_IT_HERE] : [];
         const ignored =
           st.ignored.length && !rc.parsed.flags.ignored
             ? [`${st.ignored.length} ignored here (fontego status --ignored lists them; fontego check-ignore PATH says why).`]
@@ -440,7 +445,7 @@ export const folderCommands: Builtin[] = [
           lastError = "";
           const held = r.held.join("\n");
           const heldChanged = held !== lastHeld;
-          if (rc.json && (r.pulled.length || r.pushed.length || r.conflicts.length || r.skipped.length || r.leftOnServer.length || heldChanged)) {
+          if (rc.json && (r.pulled.length || r.pushed.length || r.conflicts.length || r.skipped.length || r.leftOnServer.length || r.removed.length || heldChanged)) {
             console.log(JSON.stringify({ at: new Date().toISOString(), report: r }));
           } else if (!rc.json) {
             for (const l of describeReport(r)) log(l);

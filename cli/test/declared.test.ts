@@ -94,6 +94,28 @@ describe("what a server can make fontego do", () => {
     expect(guide).toContain("## What to trust");
   });
 
+  test("a command that asks first names boolean flags of its own, and what is typed comes from its plain arguments", () => {
+    const asks = (confirm: unknown, over: Partial<CommandSpec> = {}) =>
+      checkCommand(
+        spec({
+          flags: [
+            { name: "yes", type: "boolean", to: "body.confirm" },
+            { name: "check", type: "boolean", to: "body.check" },
+            { name: "keep", type: "number", to: "body.keep" },
+          ],
+          confirm,
+          ...over,
+        } as Partial<CommandSpec>),
+        [],
+      );
+    expect(asks({ flag: "yes", check: "check", type: "{$WORKSPACE}" })).toEqual([]);
+    expect(asks({ flag: "keep", type: "{$WORKSPACE}" }).join()).toContain("must be boolean flags");
+    expect(asks({ flag: "yes", check: "nope", type: "{$WORKSPACE}" }).join()).toContain("must be boolean flags");
+    expect(asks({ flag: "yes", type: "{$OTHER}" }).join()).toContain("{$OTHER} is not an argument");
+    expect(asks({ flag: "yes", type: "{$WORKSPACE}\nrm -rf" }).join()).toContain("one line");
+    expect(asks({ flag: "yes", type: "{$WORKSPACE}" }, { output: { kind: "raw" } } as Partial<CommandSpec>).join()).toContain("can't be raw");
+  });
+
   test("a path argument never leaves its place in the route", () => {
     const run = (path: string) => buildRequest(spec(), { args: { WORKSPACE: "demo", PATH: path }, flags: {} }).path;
     expect(run("notes/a b.md")).toBe("/v1/workspaces/demo/files/notes/a%20b.md");
