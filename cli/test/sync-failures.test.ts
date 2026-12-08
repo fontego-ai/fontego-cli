@@ -4,7 +4,7 @@
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { blobHash, type ChangeSetRequest, type ChangeSetResult, type SyncResponse } from "@fontego/core";
 import { ClientError, type Client } from "../src/client.ts";
 import { localStatus, SyncEngine, whatItTakes } from "../src/sync/engine.ts";
@@ -221,6 +221,24 @@ describe("names Windows can't hold", () => {
       await insideRoot(root, p, "linux");
     }
     await insideRoot(root, "docs/console.md", "win32");
+  });
+
+  test("on Windows, a name that exists here as another name of what it opens is never written through, nor over", async () => {
+    const root = tempDir("fontego-windows-");
+    dirs.push(root);
+    // A short name set by hand (fsutil file setshortname) needs no tilde: CLAUDE may open .claude, REPORT.MD a file.
+    mkdirSync(join(root, "CLAUDE"));
+    writeFileSync(join(root, "REPORT.MD"), "the board's\n");
+    mkdirSync(join(root, "Docs"));
+    const longNames: Record<string, string> = { CLAUDE: ".claude", "REPORT.MD": "report for the board.md" };
+    const longName = (full: string) => longNames[basename(full)] ?? basename(full);
+    await expect(insideRoot(root, "CLAUDE/settings.json", "win32", longName)).rejects.toThrow('on this disk "CLAUDE" is another name of ".claude"');
+    await expect(insideRoot(root, "REPORT.MD", "win32", longName)).rejects.toBeInstanceOf(UnsafePathError);
+    // Capitals are the same name to Windows; what doesn't exist yet has no other name; elsewhere a name is just itself.
+    await insideRoot(root, "docs/new.md", "win32", (full) => (basename(full) === "docs" ? "Docs" : basename(full)));
+    await insideRoot(root, "fresh/new.md", "win32", longName);
+    await insideRoot(root, "CLAUDE/settings.json", "linux", longName);
+    await insideRoot(root, "REPORT.MD", "linux", longName);
   });
 });
 

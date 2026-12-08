@@ -121,6 +121,10 @@ and scripts explore workspaces and keep a local folder in sync. The server and t
   `fontego status --ignored` lists what they keep here and `fontego
   check-ignore PATH` says which rule. This is each copy's convenience; the paths a workspace protects or rejects
   (`core/paths.ts`) are the server's policy, and separate.
+- **On Windows, nothing is written through another name.** `insideRoot` refuses, besides the names core refuses
+  (devices, streams, short-name shapes), any existing folder on the way, or the file itself, whose long name on disk
+  (`longNameOnDisk`, `realpathSync.native`) isn't the one the path says, case aside: a short name set by hand needs no
+  tilde (`CLAUDE` may open `.claude`), and the path rules read the path's names, not the ones Windows opens.
 - **A copy that lost its files never empties the workspace.** Two checks, both in `cli/src/sync/engine.ts`:
   - **The copy must still be there** (`ensureCopy`): its `.fontego/state.json`, looked at before a round, after
     the scan that decides what goes up, and before each change set and each save. A folder removed while fontego works

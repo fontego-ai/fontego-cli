@@ -1,10 +1,10 @@
 // The local side of sync: scanning the folder, reading and writing files safely.
 
 import { blobHash, MAX_PATH, MAX_SEGMENT, normalizePath, PathError, symlinkProblem, symlinkTarget, windowsNameProblem } from "@fontego/core";
-import { constants } from "node:fs";
+import { constants, realpathSync } from "node:fs";
 import { link, lstat, mkdir, open, readdir, readlink, rename, rm, rmdir, symlink, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
-import { dirname, join, posix, sep } from "node:path";
+import { basename, dirname, join, posix, sep } from "node:path";
 import { BUILT_IN, IgnoreRules, isJunk, STATE_DIR, type IgnoreMatch } from "./ignore.ts";
 
 export { STATE_DIR } from "./ignore.ts";
@@ -302,11 +302,27 @@ async function linkProblem(root: string, path: string, key: string): Promise<str
 }
 
 /**
+ * The name Windows gives a file or folder that exists, read from the disk: `PROGRA~1` opens "Program Files", and a
+ * short name set by hand needs no tilde (`fsutil file setshortname`), so `CLAUDE` may open ".claude".
+ */
+export const longNameOnDisk = (full: string): string => basename(realpathSync.native(full));
+
+/** Whether Windows takes two names for the same one: it ignores case, with its own table of capitals. */
+const sameOnWindows = (a: string, b: string) => a.toUpperCase() === b.toUpperCase() || a.toLowerCase() === b.toLowerCase();
+
+/**
  * Refuses a path that would reach outside the folder: one that isn't a clean workspace path (the server could send
  * anything), or one whose folders on the way down include a symlink here, which a write or a delete would follow
- * wherever it points (`a -> .` and `b -> a/..` look harmless one by one, and `b/x` lands next to the folder).
+ * wherever it points (`a -> .` and `b -> a/..` look harmless one by one, and `b/x` lands next to the folder). On
+ * Windows, also one where a name that exists here is another name of what it opens (longNameOnDisk): the path rules a
+ * workspace follows read the name the path says, not the one Windows opens.
  */
-export async function insideRoot(root: string, path: string, platform: NodeJS.Platform = process.platform): Promise<void> {
+export async function insideRoot(
+  root: string,
+  path: string,
+  platform: NodeJS.Platform = process.platform,
+  longName: (full: string) => string = longNameOnDisk,
+): Promise<void> {
   let clean: string;
   try {
     clean = normalizePath(path);
@@ -318,18 +334,36 @@ export async function insideRoot(root: string, path: string, platform: NodeJS.Pl
   const problem = platform === "win32" ? windowsNameProblem(path) : null;
   if (problem) throw new UnsafePathError(path, `it isn't a valid name on Windows: ${problem}`);
   const parts = path.split("/");
-  for (let i = 1; i < parts.length; i++) {
-    const folder = parts.slice(0, i).join("/");
+  /** On Windows, refuses a name that exists here as another name of what it opens: through it, or in its place. */
+  const sameName = (at: string, name: string) => {
+    if (platform !== "win32") return;
+    let real: string;
+    try {
+      real = longName(join(root, at));
+    } catch {
+      return; // gone meanwhile: nothing to go through
+    }
+    if (!sameOnWindows(real, name)) {
+      throw new UnsafePathError(path, `on this disk "${name}" is another name of "${real}", and fontego writes only through the names things have`);
+    }
+  };
+  // The name itself is looked at only on Windows: elsewhere what is at the path is never gone through
+  const last = platform === "win32" ? parts.length : parts.length - 1;
+  for (let i = 1; i <= last; i++) {
+    const at = parts.slice(0, i).join("/");
     let st;
     try {
-      st = await lstat(join(root, folder));
+      st = await lstat(join(root, at));
     } catch {
       return; // from here down nothing exists yet: mkdir makes real folders
     }
-    if (st.isSymbolicLink()) {
-      throw new UnsafePathError(path, `${folder} is a symlink here, and Fontego doesn't write through one`, { path: folder, is: "symlink" });
+    const folder = i < parts.length;
+    if (folder && st.isSymbolicLink()) {
+      throw new UnsafePathError(path, `${at} is a symlink here, and Fontego doesn't write through one`, { path: at, is: "symlink" });
     }
-    if (!st.isDirectory()) return; // the write fails on its own, inside the folder
+    // A symlink in the file's place is replaced, never gone through: its name is its own.
+    if (!st.isSymbolicLink()) sameName(at, parts[i - 1]!);
+    if (!folder || !st.isDirectory()) return; // a file on the way: the write fails on its own, inside the folder
   }
 }
 
