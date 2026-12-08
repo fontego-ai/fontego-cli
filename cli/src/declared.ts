@@ -27,6 +27,8 @@ import { dirname, join } from "node:path";
 import { UsageError, usageLine, type Parsed } from "./args.ts";
 import type { ChoicesSource } from "./ask.ts";
 import type { Client } from "./client.ts";
+import { canAsk } from "./output.ts";
+import { askText } from "./picker.ts";
 import { readSecret, readStdin, readStdinBytes, sizeText } from "./prompt.ts";
 import { terminalWidth } from "./table.ts";
 import { forPerson, unsafeForTerminal } from "./terminal.ts";
@@ -207,6 +209,17 @@ export function checkCommand(spec: CommandSpec, builtins: Iterable<string>): str
       out.push(`${at}: --${f.name} can send null only as a string flag into the body, with a plain lowercase word for it`);
     }
   }
+  if (spec.confirm !== undefined) {
+    const c = spec.confirm;
+    const boolFlag = (name: unknown) => typeof name === "string" && flags.some((f) => f.name === name && f.type === "boolean");
+    if (!c || !boolFlag(c.flag) || (c.check !== undefined && !boolFlag(c.check))) out.push(`${at}: confirm names its flags, which must be boolean flags of the command`);
+    else if (typeof c.type !== "string" || !c.type || !ONE_LINE.test(c.type)) out.push(`${at}: confirm.type is a template of one line`);
+    else {
+      out.push(...checkTemplate(c.type).map((p) => `${at}: confirm: ${p}`));
+      for (const v of templateVars(c.type)) if (!args.some((a) => a.name === v && !a.secret)) out.push(`${at}: confirm: {$${v}} is not an argument of the command`);
+    }
+    if (spec.output.kind === "raw") out.push(`${at}: a command that asks first prints what it would do, so its output can't be raw`);
+  }
   if (!["table", "lines", "record", "message", "raw"].includes(spec.output.kind)) out.push(`${at}: unknown output "${spec.output.kind}"`);
   if ((spec.output.kind === "table" || spec.output.kind === "lines") && spec.output.details) {
     const d = spec.output.details;
@@ -337,9 +350,21 @@ export async function runCommand(spec: CommandSpec, parsed: Parsed, client: Clie
     if (a.secret) parsed.args[a.name] = await readSecret(a.name, opts.json);
     else if (a.stdin) parsed.args[a.name] = await readStdin(a.name, usageLine(spec));
   }
-  const req = buildRequest(spec, parsed, await readFileFlags(spec, parsed));
-  const res = await client.call(req.method, req.path, { query: req.query, body: req.body });
+  const files = await readFileFlags(spec, parsed);
   const shown = Object.fromEntries(Object.entries({ ...parsed.args, ...parsed.lists }).filter(([name]) => !spec.args?.find((a) => a.name === name)?.secret));
+  // Something that can't be undone: at a terminal, what it would do first, then the person types to go on
+  const c = spec.confirm;
+  if (c && !parsed.flags[c.flag] && !(c.check && parsed.flags[c.check]) && canAsk(opts.json) && spec.output.kind !== "raw") {
+    const first = buildRequest(spec, parsed, files);
+    const plan: unknown = await (await client.call(first.method, first.path, { query: first.query, body: first.body })).json();
+    console.log(renderOutput(spec.output, plan, { url: client.baseUrl, ...shown, ...parsed.flags }, terminalWidth()));
+    const expected = renderTemplate(c.type, plan, shown);
+    const typed = await askText(`Type ${expected} to do it (anything else changes nothing)`);
+    if (typed.trim() !== expected) throw new UsageError(`That isn't ${expected}: nothing changed.`);
+    parsed.flags[c.flag] = true;
+  }
+  const req = buildRequest(spec, parsed, files);
+  const res = await client.call(req.method, req.path, { query: req.query, body: req.body });
   const vars: TemplateVars = { url: client.baseUrl, ...shown, ...parsed.flags };
 
   if (spec.output.kind === "raw") {
