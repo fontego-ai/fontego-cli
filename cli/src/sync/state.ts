@@ -26,6 +26,13 @@ export interface SyncState {
   skipped: Record<string, Skipped>;
   /** Set when the server says this person can only read; the role is checked again while changes wait to go up */
   readOnly?: boolean;
+  /**
+   * This copy's id: random, made by the clone or link that made it, and kept also in this machine's record of its
+   * copies (copies.ts), which says the folder it belongs in. A state copied into another folder carries it there, and
+   * the record says it isn't that folder's. None in a copy made by a fontego from before (or written by hand): its
+   * first sync once accepted gives it one.
+   */
+  copy?: string;
 }
 
 export interface Skipped {
@@ -68,8 +75,12 @@ export interface Sender {
 
 export const statePath = (root: string) => join(root, STATE_DIR, "state.json");
 
-export function newState(url: string, workspace: string, user: string): SyncState {
-  return { version: 1, url, workspace, user, head: null, files: pathRecord(), skipped: pathRecord() };
+/** A new copy's id (SyncState.copy): 128 random bits, in hex. */
+export const newCopyId = () => randomBytes(16).toString("hex");
+const COPY_ID = /^[0-9a-f]{32}$/;
+
+export function newState(url: string, workspace: string, user: string, copy = newCopyId()): SyncState {
+  return { version: 1, url, workspace, user, head: null, files: pathRecord(), skipped: pathRecord(), copy };
 }
 
 /**
@@ -163,7 +174,10 @@ export async function loadState(root: string): Promise<SyncState> {
   // A file that would make agents or tools here run code isn't synced either way (runsCodeHere): one an earlier fontego
   // synced is forgotten, so the file here stays as it is, never sent nor taken for deleted.
   const files = pathRecord(state.files, (path, e) => !runsCodeHere(path, e.mode));
-  return { ...state, files, skipped };
+  // An id that isn't one is no id: the copy is then as one made before ids, and has to be accepted (copies.ts).
+  const copy = typeof state.copy === "string" && COPY_ID.test(state.copy) ? state.copy : undefined;
+  const { copy: _, ...rest } = state;
+  return { ...rest, files, skipped, ...(copy ? { copy } : {}) };
 }
 
 function validDown(d: unknown): boolean {

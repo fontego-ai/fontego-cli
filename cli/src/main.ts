@@ -16,6 +16,7 @@ import { connect, type Connection } from "./connect.ts";
 import { choicesSource, findCommand, nameLength, readCommands, refreshCommands, runCommand, type CachedCommands } from "./declared.ts";
 import { agentPointer, describe } from "./help.ts";
 import { failureOf, printFailure } from "./output.ts";
+import { verdict } from "./sync/copies.ts";
 import { findRoot, loadState } from "./sync/state.ts";
 import { guardConsole } from "./terminal.ts";
 
@@ -34,10 +35,14 @@ function fits(read: () => unknown): boolean {
   }
 }
 
-/** Inside a synced folder, the URL of the instance it belongs to. */
+/**
+ * Inside a synced folder, the URL of the instance it belongs to: only one of this machine's copies (copies.ts), so that
+ * a state that came with a folder doesn't choose where commands typed there go.
+ */
 async function folderUrl(): Promise<string | undefined> {
   const root = findRoot(process.cwd());
-  return root ? (await loadState(root).catch(() => null))?.url : undefined;
+  const state = root ? await loadState(root).catch(() => null) : null;
+  return state && verdict(root!, state).accepted ? state.url : undefined;
 }
 
 async function main(): Promise<void> {

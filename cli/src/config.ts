@@ -123,7 +123,8 @@ function privateDir(dir: string) {
   if (st.uid === process.getuid?.() && (st.mode & 0o077) !== 0) chmodSync(dir, 0o700);
 }
 
-function writePrivate(path: string, data: unknown) {
+/** Writes JSON into one of our private files (0600, in a 0700 folder), in one step: the whole file or none of it. */
+export function writePrivate(path: string, data: unknown) {
   privateDir(dirname(path));
   // A name nobody can guess, and only a new file (wx): a file or link someone left there first is never written through.
   const tmp = `${path}.${randomBytes(8).toString("hex")}.tmp`;

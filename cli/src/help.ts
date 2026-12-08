@@ -150,7 +150,8 @@ per-workspace access.
   With \`--json\` they come as \`{"error": {"code", "message", "hint"}}\` on stdout and the exit code is not 0.
 - Exit codes: 0 ok, 1 error, 2 not logged in or token rejected, 3 not found, 4 conflict (the file changed since you
   read it, the name is taken, the text to edit isn't there exactly once), 5 not allowed (your role, a token's reach,
-  or the rules: a protected or rejected path, a secret, a file too big, an archived workspace), 6 the server can't be
+  or the rules: a protected or rejected path, a secret, a file too big, an archived workspace; or a folder that isn't
+  one of this machine's synced copies), 6 the server can't be
   reached or is too busy now, or this machine's keychain isn't open yet (try again later), 7 a sync that left something new undone (a file refused for the first
   time, something that couldn't be read, changes that still wait, deletions held back: the output says what, with
   \`"complete": false\`, and the next sync tries again). A file refused before, unchanged, is listed in \`setAside\` and doesn't make it 7.
@@ -178,6 +179,12 @@ per-workspace access.
 ## Work on a synced folder
 
 A synced folder is a normal folder with a hidden \`.fontego/\` (don't touch it). Edit files with your usual tools.
+
+- It syncs only if it is one of this machine's copies: one this machine cloned or linked, or that your person
+  accepted (\`fontego copies\` lists them). A \`.fontego/\` that came with a folder (copied from another copy, in a zip,
+  a repository or from another computer) would send what the folder holds to the workspace it names, so there
+  \`fontego sync\` and \`watch\` refuse (\`copy_not_accepted\`, exit code 5) and \`fontego status\` says so. Tell your
+  person; only they know whether the folder is theirs. Never run \`fontego copies accept\` on your own.
 
 - \`fontego status --json\`: what you changed since the last sync. It works offline.
 - \`fontego sync --json\`: send your changes and get everyone else's. Run it when you finish a piece of work, or leave
