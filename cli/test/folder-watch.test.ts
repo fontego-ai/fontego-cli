@@ -175,6 +175,11 @@ describe("one folder at a time", () => {
  * fontego watch doesn't count on that one: its first round scans the folder after the watch starts.
  */
 describe("one recursive watch (macOS and Windows)", () => {
+  test("Windows, once the folder is removed, names the folder itself, again and again: each counts", async () => {
+    const w = await start(false);
+    for (let i = 0; i < 3; i++) (w as any).event("", root); // its path as the system writes it
+    expect(changes).toBe(3);
+  });
 
   test("a change counts unless the rules ignore it", async () => {
     const w = await start(false);

@@ -15,7 +15,7 @@
 
 import { watch as fsWatch, type FSWatcher } from "node:fs";
 import { lstat, readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { IGNORE_FILE, loadIgnoreRules, MACHINE_IGNORE, STATE_DIR, type IgnoreRules } from "./ignore.ts";
 import { own, type LocalEntry } from "./local.ts";
 
@@ -67,6 +67,8 @@ export class FolderWatch {
     this.rules = await loadIgnoreRules(this.root);
     if (!this.perFolder) {
       this.recursive = fsWatch(this.root, { recursive: true }, (_event, filename) => this.event("", filename));
+      // A watch that fails (its folder went away): a round looks, and finds out.
+      this.recursive.on("error", () => this.closed || this.onChange());
       return;
     }
     await this.refresh();
@@ -176,8 +178,9 @@ export class FolderWatch {
 
   private event(dir: string, filename: string | Buffer | null | undefined) {
     if (this.closed) return;
-    // No name: the watched folder itself went away (or the system dropped events). Look again.
-    if (!filename) {
+    // No name, or the watched folder's own path (Windows, once it is removed: again and again): the folder itself
+    // changed or went away, or the system dropped events. Look again.
+    if (!filename || isAbsolute(String(filename))) {
       void this.refresh();
       return this.onChange();
     }

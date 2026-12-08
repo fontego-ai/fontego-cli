@@ -380,7 +380,8 @@ describe("fontego CLI", () => {
       while (!existsSync(join(dir, ".fontego/lock")) && Date.now() - t0 < 10_000) await Bun.sleep(50);
       await Bun.sleep(300);
       rmSync(dir, { recursive: true, force: true });
-      code = await Promise.race([watch.exited, Bun.sleep(15_000).then(() => "still running")]);
+      // Windows tells of a folder removed whole with changes that never end: the round they hold back runs within 10 s.
+      code = await Promise.race([watch.exited, Bun.sleep(30_000).then(() => "still running")]);
     } finally {
       if (watch.exitCode === null) watch.kill("SIGKILL");
     }
@@ -395,7 +396,7 @@ describe("fontego CLI", () => {
     const tree = (await s.call(ana.token, "GET", "/v1/workspaces/notes/tree?recursive=1")).data.entries as any[];
     expect(tree.filter((e) => e.type === "blob").map((e) => e.path)).toEqual(expect.arrayContaining(["README.md", "travel/japan.md"]));
     rmSync(parent, { recursive: true, force: true });
-  });
+  }, 60_000);
 
   test("a folder whose .fontego/ came from another copy isn't synced until its person accepts it (copy_not_accepted, 5)", async () => {
     await s.call(s.adminToken, "POST", "/v1/workspaces", { slug: "zipped" });

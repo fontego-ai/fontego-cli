@@ -297,6 +297,30 @@ describe("sync between two copies", () => {
     await wb.stop();
   });
 
+  test("a file written all the time doesn't hold the rounds back", async () => {
+    const w = new Watcher(A, new Client(s.url, ana.token), { debounceMs: 300, maxWaitMs: 1000, safetyMs: 60_000 });
+    await w.start();
+    const onServer = async () => (await s.call(ana.token, "GET", "/v1/workspaces/team/files/live/note.md")).status === 200;
+    // Every 100 ms, more often than the quiet time a round waits for: without a limit, no round would ever run.
+    let busy = true;
+    const writing = (async () => {
+      for (let i = 0; busy; i++) {
+        write(A, "live/busy.md", `${i}\n`);
+        await Bun.sleep(100);
+      }
+    })();
+    try {
+      write(A, "live/note.md", "while another file never stops\n");
+      const t0 = Date.now();
+      while (!(await onServer()) && Date.now() - t0 < 8000) await Bun.sleep(200);
+      expect(await onServer()).toBe(true);
+    } finally {
+      busy = false;
+      await writing;
+      await w.stop();
+    }
+  });
+
   test("a watcher whose session ends waits, and carries on once its person signs in again", async () => {
     // A credential that stops working, as a session that ended; signing in again gives a new one.
     let current = "fontego_at_ended";

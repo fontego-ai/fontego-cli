@@ -1,7 +1,8 @@
-// `fontego watch`: keeps a folder in step with the server. It syncs a moment after you stop editing, as soon as the
-// server announces a commit, and every 30 s as a safety net. Without a connection it keeps watching and catches up
-// when the server is back. Only one watcher per folder. It stops for good once the folder is no longer a synced copy
-// (removed, or its .fontego/ removed): what it would see then is an empty folder, not deletions to send.
+// `fontego watch`: keeps a folder in step with the server. It syncs a moment after you stop editing (within 10 s while
+// changes keep coming), as soon as the server announces a commit, and every 30 s as a safety net. Without a connection
+// it keeps watching and catches up when the server is back. Only one watcher per folder. It stops for good once the
+// folder is no longer a synced copy (removed, or its .fontego/ removed): what it would see then is an empty folder, not
+// deletions to send.
 
 import { randomBytes } from "node:crypto";
 import { link, lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -17,6 +18,8 @@ import { CopyGoneError } from "./state.ts";
 export interface WatchOptions {
   /** Quiet time after a local edit before syncing */
   debounceMs?: number;
+  /** Longest a change waits for its round while more changes keep coming (10 s) */
+  maxWaitMs?: number;
   safetyMs?: number;
   onReport?: (report: SyncReport) => void;
   onError?: (error: Error) => void;
@@ -196,6 +199,8 @@ export async function acquireLock(root: string, command = "fontego"): Promise<()
 
 export class Watcher {
   private timer: ReturnType<typeof setTimeout> | undefined;
+  /** When the first change the pending round waits for came */
+  private pendingSince = 0;
   private safety: ReturnType<typeof setInterval> | undefined;
   private disk: FolderWatch | undefined;
   private abort = new AbortController();
@@ -207,9 +212,18 @@ export class Watcher {
     private readonly opts: WatchOptions = {},
   ) {}
 
+  /**
+   * Each change pushes the round back, so that it runs once the editing stops, but never further than maxWaitMs past
+   * the first change it waits for: a file written all the time (a log, a build) would otherwise hold every round
+   * back, the 30-second one included, and so would Windows, which tells of a folder removed whole with changes that
+   * never end.
+   */
   private schedule(delay: number) {
     if (this.stopped) return;
+    const now = Date.now();
     if (this.timer) clearTimeout(this.timer);
+    else this.pendingSince = now;
+    const wait = Math.max(0, Math.min(delay, this.pendingSince + (this.opts.maxWaitMs ?? 10_000) - now));
     this.timer = setTimeout(() => {
       this.timer = undefined;
       this.engine.sync().then(
@@ -225,7 +239,7 @@ export class Watcher {
           } else this.opts.onError?.(e as Error);
         },
       );
-    }, delay);
+    }, wait);
   }
 
   async start() {
