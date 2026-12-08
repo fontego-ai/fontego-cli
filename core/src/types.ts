@@ -469,6 +469,61 @@ export interface RepackQueued {
   full: boolean;
 }
 
+// --- Taking paths out of a workspace's whole history (server admins) ---
+
+/**
+ * Where a removal from the history is. `check`: only what it would take out, nothing done. `running`: the history is
+ * being rewritten, and the workspace takes no writes. `freeing`: rewritten, the old objects going from the disk.
+ * `done`, `failed` (nothing changed), `undoing` (being put back from its copy, without writes meanwhile), `undone`.
+ */
+export type HistoryRemovalStatus = "check" | "running" | "freeing" | "done" | "failed" | "undoing" | "undone";
+
+/** Taking files or folders out of every commit of a workspace (POST /admin/workspaces/{ws}/history/removals), or what it would do. */
+export interface HistoryRemoval {
+  /** Its number among the workspace's removals; null for a check */
+  id: number | null;
+  workspace: string;
+  /** The files and folders taken out, a folder with everything below it */
+  paths: string[];
+  status: HistoryRemovalStatus;
+  /** Paths asked for that no commit has: nothing of them to take out */
+  missing: string[];
+  /** Files taken out (each path once) */
+  files: number;
+  /** Their versions: each content a path had */
+  versions: number;
+  /** What those versions hold, each content once */
+  bytes: number;
+  /** Commits that change */
+  commits: number;
+  /** Of those, the ones that go, because they only had what was taken out */
+  dropped: number;
+  /** Commits in the history before */
+  total: number;
+  /** Some of the files taken out (at most 20) */
+  sample: string[];
+  /** What the repository took on the server's disk before, and after once it is done */
+  disk: { before: number; after: number | null };
+  /** The copy of the repository from before, kept to undo it until `until`; null once it is gone */
+  copy: { bytes: number; until: string } | null;
+  /** Whether it can be undone now: the last of the workspace, done, with its copy */
+  undoable: boolean;
+  by: PersonRef | null;
+  at: string | null;
+  finishedAt: string | null;
+  /** Why it failed */
+  error: string | null;
+  /** What it did or would do, in a sentence */
+  summary: string;
+  /** What to do next: confirm a check, follow a running one, undo a done one */
+  next: string;
+}
+
+export interface HistoryRemovalList {
+  workspace: string;
+  removals: HistoryRemoval[];
+}
+
 export type LinkPurpose = "setup" | "invite" | "reset";
 
 /** What a one-time link is for, so the page that opens it can say so. */
@@ -936,6 +991,12 @@ export interface SyncResponse {
   /** true when "since" is unknown to the server and the client must treat "changes" as the full tree */
   reset: boolean;
   changes: SyncChange[];
+  /**
+   * Files and folders taken out of the workspace's whole history since "since" (a folder, with everything below it).
+   * "changes" leaves them out: whatever a copy has of them stays there, and the server never takes their contents
+   * again. Only when there were some.
+   */
+  removed?: string[];
 }
 
 /** A line that has the text: its file, its number and the line (around the text, when it is long). */
@@ -1101,8 +1162,21 @@ export interface PeopleEvent {
   type: "people";
 }
 
+/**
+ * A workspace's history was rewritten, or is being: paths taken out of every commit (a removal), or put back (undone).
+ * Its commits have other ids from `done` on: read again what you show of its history. To whoever reads the workspace,
+ * and on the workspace's own stream.
+ */
+export interface HistoryEvent {
+  type: "history";
+  workspace: string;
+  removal: number;
+  status: Exclude<HistoryRemovalStatus, "check">;
+  paths: string[];
+}
+
 /** What GET /events sends after ready */
-export type LiveEvent = CommitEvent | PresenceEvent | WorkspacesEvent | FoldersEvent | PreferencesEvent | PeopleEvent | ConversationEvent;
+export type LiveEvent = CommitEvent | PresenceEvent | WorkspacesEvent | FoldersEvent | PreferencesEvent | PeopleEvent | ConversationEvent | HistoryEvent;
 
 /**
  * The last event of a stream the server closes on purpose: this person opened more streams than they may keep, and
