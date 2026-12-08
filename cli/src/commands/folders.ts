@@ -63,9 +63,10 @@ export const KEEP_IT_HERE = "To keep a file here without sending it, list it in 
  * What status says of the files this copy has that the rules here match, which keep syncing: each with its rule, and the
  * fontego rm that takes them out of the workspace (the copies here stay). Several go in one commit, each as it was at
  * the commit this copy last synced at (--rev; at most MAX_DELETE_PATHS to an rm); one alone, or any without that
- * commit, by its hash.
+ * commit, by its hash. None: nothing to say.
  */
 function takeOutNotes(workspace: string, head: string | null, files: Array<{ path: string; hash: string | null } & IgnoreMatch>): string[] {
+  if (!files.length) return [];
   const rm = (paths: string[], version: string) => `fontego rm ${quote(workspace)} ${paths.map(quote).join(" ")} ${version}`;
   const matches = (t: (typeof files)[number]) => `note: ${t.path} matches ${ruleText(t)} but is in the workspace, so it keeps syncing.`;
   if (files.length === 1 || !head) {

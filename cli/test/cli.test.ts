@@ -254,6 +254,8 @@ describe("fontego CLI", () => {
     // Out of the workspace, and still here, where the rules keep them.
     expect(await Bun.file(`${dir}/work 1/a.md`).text()).toBe("work 1/a.md\n");
     expect(JSON.parse((await fontego(["status", dir, "--json"])).out).trackedIgnored).toEqual([]);
+    // With none left, nothing about taking them out: not even the heading.
+    expect((await fontego(["status", dir])).out).not.toContain("To take them out");
     expect((await s.call(ana.token, "GET", "/v1/workspaces/strays/files/work%201/a.md")).status).toBe(404);
     rmSync(parent, { recursive: true, force: true });
   });
