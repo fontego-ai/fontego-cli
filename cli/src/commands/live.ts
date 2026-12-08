@@ -3,7 +3,7 @@
 // of their top folders. It connects again by itself when the line drops; a script or an agent can wait on it for the
 // next change.
 
-import { localTime, type ClosedEvent, type CommitEvent, type ConversationEvent, type FoldersEvent, type PresenceEntry, type PresenceEvent, type ReadyEvent, type WorkspacesEvent } from "@fontego/core";
+import { localTime, type ClosedEvent, type CommitEvent, type ConversationEvent, type FoldersEvent, type HistoryEvent, type PresenceEntry, type PresenceEvent, type ReadyEvent, type WorkspacesEvent } from "@fontego/core";
 import { ClientError } from "../client.ts";
 import type { Builtin } from "./command.ts";
 
@@ -44,6 +44,19 @@ export function describeEvent(type: string, data: unknown): string | null {
     const c = data as ConversationEvent;
     const what = { started: "was opened", message: `got message ${c.messageCount}`, closed: "was closed", reopened: "was opened again", deleted: "was deleted" }[c.change] ?? "changed";
     return `${c.workspace}  conversation ${c.id} (${c.title}) ${what}${c.change === "deleted" ? "" : `: fontego conversations show ${c.workspace} ${c.id}`}`;
+  }
+  if (type === "history") {
+    const h = data as HistoryEvent;
+    const paths = `${h.paths.slice(0, 3).join(", ")}${h.paths.length > 3 ? ` and ${h.paths.length - 3} more` : ""}`;
+    const what = {
+      running: `a server admin is taking ${paths} out of its whole history; writes wait until it ends`,
+      freeing: `${paths} went from its history; freeing the space`,
+      done: `${paths} went from its whole history: its commits have new ids, and copies here keep their files of it, unsent`,
+      failed: `taking ${paths} out of its history failed; nothing changed`,
+      undoing: `a server admin is putting ${paths} back in its history; writes wait until it ends`,
+      undone: `${paths} is back in its history`,
+    }[h.status] ?? "its history changed";
+    return `${h.workspace}  ${what}`;
   }
   // These two say only what to read again
   if (type === "preferences") return "your preferences changed: fontego preferences";

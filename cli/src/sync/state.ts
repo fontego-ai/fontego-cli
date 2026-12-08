@@ -62,6 +62,12 @@ export interface Skipped {
    * them, it is tried again from `retryAt`.
    */
   down?: { mode: string; rev: string; runsCode?: string; ignored?: IgnoreRule; blocker?: Blocker; never?: true };
+  /**
+   * A file of this copy that a server admin took out of the workspace's whole history (the sync said so, or the server
+   * refused it so): it stays here, and is never sent, whatever it holds, until it is gone from here or the workspace
+   * lists that path again.
+   */
+  removed?: true;
 }
 
 /** The rule that ignores a path here: as `IgnoreMatch` says it, without `ignored`. */
