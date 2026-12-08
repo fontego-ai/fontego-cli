@@ -187,10 +187,14 @@ export async function acquireLock(root: string, command = "fontego"): Promise<()
     if (holder.pid !== me.pid && alive(holder.pid)) {
       throw new LockedError(`Another ${what} is already working in this folder. Let it finish; a fontego watch keeps it in sync by itself.`);
     }
-    // Left by a process that is gone: clear it under the takeover lock, if it still is that one, and try again.
+    // Left by a process that is gone: clear it under the takeover lock, if it still is that one, and try again. It is
+    // read again under the takeover first: what was read before may be gone already, cleared by another process
+    // whose own lock is there now, and moving that one aside even for an instant would let a third one in. Under the
+    // takeover nobody else clears it, and a process that is gone never releases it, so it stays the one read.
     if (await create(takeover, JSON.stringify(me))) {
       try {
-        await removeIfHeldBy(path, holder);
+        const still = await holderOf(path);
+        if (still && sameHolder(still, holder)) await removeIfHeldBy(path, holder);
       } finally {
         await removeIfHeldBy(takeover, me);
       }
