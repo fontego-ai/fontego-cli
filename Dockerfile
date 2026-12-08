@@ -26,7 +26,7 @@ RUN case "$TARGETARCH" in \
 COPY --from=debian:13-slim /etc/passwd /etc/group /rootfs/etc/
 RUN echo "fontego:x:1000:1000::/home/fontego:/bin/sh" >>/rootfs/etc/passwd \
     && echo "fontego:x:1000:" >>/rootfs/etc/group \
-    && install -d -m 700 /rootfs/home/fontego && install -d -m 755 /rootfs/work
+    && install -d -m 700 /rootfs/home/fontego && install -d -m 755 /rootfs/work && install -d -m 1777 /rootfs/top/config
 
 # A small Debian with a shell, so CI systems that run their steps through sh can use the image as it is. The
 # executable needs only glibc, and brings its own root certificates.
@@ -34,6 +34,8 @@ FROM debian:13-slim
 COPY --from=build /rootfs/etc/passwd /rootfs/etc/group /etc/
 COPY --from=build --chown=1000:1000 /rootfs/home/ /home/
 COPY --from=build --chown=1000:1000 /rootfs/work /work
+# From its parent, so that it keeps its mode (1777): COPY gives a folder it copies whole the default one
+COPY --from=build /rootfs/top/ /
 COPY --from=build /rootfs/usr/local/bin/fontego /usr/local/bin/fontego
 COPY LICENSE NOTICE /usr/share/doc/fontego/
 LABEL org.opencontainers.image.title="fontego" \
@@ -43,6 +45,11 @@ LABEL org.opencontainers.image.title="fontego" \
 # No keychain in a container: a `fontego login` keeps its credentials in ~/.config/fontego/credentials.json (0600).
 # Mount a volume on /home/fontego/.config/fontego to keep them, or pass FONTEGO_URL and FONTEGO_TOKEN instead.
 ENV FONTEGO_CREDENTIAL_STORE=file
+# Its configuration in /config: instances, a login's credentials, the commands' cache, and the record of this
+# machine's copies, the only folders sync and watch run in. Any user can write there (like /tmp), so the image runs
+# as whoever owns the folder it mounts. Each run is a new container: for a copy cloned in one run to sync in the next,
+# /config must last, a volume (-v fontego:/config) or a folder of the host's.
+ENV XDG_CONFIG_HOME=/config XDG_CACHE_HOME=/config/cache
 USER fontego
 WORKDIR /work
 ENTRYPOINT ["fontego"]

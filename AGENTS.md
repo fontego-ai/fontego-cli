@@ -322,10 +322,12 @@ bun run build --only linux-x64 --out /tmp/fontego-dist
   takes Apple's tools and a paid Apple developer account; `install.sh` downloads with curl, which doesn't mark the file
   as downloaded (quarantine), so Gatekeeper doesn't look at it.
 - **The container image** (`Dockerfile`): the same executable as a release (`scripts/build.ts`), on Debian slim with
-  a shell for CI systems, as the user `fontego` (1000) in `/work`, with `FONTEGO_CREDENTIAL_STORE=file`. Bun
-  cross-compiles and the last stage only copies files, so building it for another architecture needs no emulation.
+  a shell for CI systems, as the user `fontego` (1000) in `/work`, with `FONTEGO_CREDENTIAL_STORE=file` and its
+  configuration and cache in `/config` (`XDG_CONFIG_HOME`, `XDG_CACHE_HOME`), which any user can write: a CI job runs
+  it as the owner of the folder it mounts, and a volume there keeps the record of its copies from one run to the next,
+  or a copy cloned in one run wouldn't sync in the next. Bun cross-compiles and the last stage only copies files, so building it for another architecture needs no emulation.
   A tag `vX.Y.Z` on `fontego-ai/fontego-cli`, the version in `cli/package.json`, runs `.github/workflows/image.yml`:
-  it tries the image (`version`, `help`, also as another user) and publishes the same digest as
+  it tries the image (`version`, `help`, also as another user, and `/config` in a volume) and publishes the same digest as
   `ghcr.io/fontego-ai/fontego` (the one the docs give) and `docker.io/fontego/fontego`, tagged `X.Y.Z`, and for a
   version without a pre-release part `X.Y` and `latest`, for linux/amd64 and linux/arm64, with provenance and an
   SBOM. The repository needs the variable `DOCKERHUB_USERNAME` and the secret `DOCKERHUB_TOKEN`; forks skip it.
