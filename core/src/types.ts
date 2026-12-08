@@ -189,7 +189,9 @@ export interface PersonWorkspace {
 
 /**
  * Someone with an account, as the people who use this Fontego see each other (GET /people). Anyone signed in sees
- * every account that isn't disabled; a server admin sees them all, with their status and last activity.
+ * every account that isn't disabled; a server admin sees them all, with their status and last activity. A token or a
+ * connected app sees only the people of the workspaces it reaches, and its own person: anyone else doesn't exist for
+ * it (404).
  */
 export interface Person {
   id: number;
@@ -211,6 +213,11 @@ export interface Person {
 
 export interface PeopleResponse {
   people: Person[];
+  /**
+   * Only when a token or a connected app asked, which of the two: then `people` holds only the members of the
+   * workspaces it reaches (not archived) and its own person, not everyone with an account here
+   */
+  seenBy?: "token" | "app";
 }
 
 /** One person's page (GET /people/{person}). */
@@ -1006,7 +1013,7 @@ export interface PreferencesEvent {
 /**
  * An account people see changed: someone new or invited, a name, an email or a photo, a server admin made or no
  * longer one, an account disabled, enabled or removed, a password set. Read GET /people (or the person) again if you
- * show them; it says nothing else, so it goes to everyone.
+ * show them; it says nothing else, not even whose, so it goes to everyone, tokens too.
  */
 export interface PeopleEvent {
   type: "people";
