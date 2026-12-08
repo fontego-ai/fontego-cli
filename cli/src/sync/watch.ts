@@ -229,21 +229,29 @@ export class Watcher {
   }
 
   async start() {
+    const debounce = this.opts.debounceMs ?? 1500;
+    // Changes to what the rules ignore don't start a round, unless the file is in the workspace already. A changed
+    // ignore file brings the rules up to date; the round it starts reads them anew anyway. The disk is watched before
+    // the first round, not after: what changes while that round runs, or while the system's watch gets going (macOS
+    // tells of changes only a moment after the watch starts), is then seen by that round or starts another, instead of
+    // waiting for the round every 30 s.
+    this.disk = new FolderWatch(this.engine.root, () => this.engine.state.files, () => this.schedule(debounce), { perFolder: this.opts.perFolder });
+    await this.disk.start();
     // Without the server (offline, or it is restarting), signed out (the session ended), or with the keychain that
     // holds the sign-in not open yet (status 0 too), keep going: the retries below catch up once it is back, once the
     // person signs in again, or once the keychain opens. Anything else (a workspace that is gone) won't fix itself, so
     // it stops here.
     try {
       this.opts.onReport?.(await this.engine.sync());
+      // It may have brought folders down: they are watched too.
+      void this.disk.refresh();
     } catch (e) {
-      if (!(e instanceof ClientError && (e.status === 0 || e.status === 401 || e.status >= 500))) throw e;
+      if (!(e instanceof ClientError && (e.status === 0 || e.status === 401 || e.status >= 500))) {
+        await this.stop();
+        throw e;
+      }
       this.opts.onError?.(e);
     }
-    const debounce = this.opts.debounceMs ?? 1500;
-    // Changes to what the rules ignore don't start a round, unless the file is in the workspace already. A changed
-    // ignore file brings the rules up to date; the round it starts reads them anew anyway.
-    this.disk = new FolderWatch(this.engine.root, () => this.engine.state.files, () => this.schedule(debounce), { perFolder: this.opts.perFolder });
-    await this.disk.start();
     this.safety = setInterval(() => this.schedule(0), this.opts.safetyMs ?? 30_000);
     void this.listen();
   }
