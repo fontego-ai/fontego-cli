@@ -227,8 +227,12 @@ and scripts explore workspaces and keep a local folder in sync. The server and t
   it would bring the AGPL with it. Code can go the other way, from here into the app.
 - **Copyright and contributions.** The copyright holder is Joel Kassim Moratalla, Fontego's creator: keep `NOTICE`
   and the copyright lines as they are. Don't merge a contribution from anyone else until they have accepted the
-  contributor agreement (`CLA.md`): until there is a CLA bot, by posting on their pull request the sentence
-  `CONTRIBUTING.md` gives.
+  contributor agreement (`CLA.md`), by posting on a pull request the sentence `CONTRIBUTING.md` gives. The CLA bot
+  checks it (`.github/workflows/cla.yml`, which runs fontego-cli's `scripts/cla.ts` from its `main`): the status
+  `cla` on each pull request, which `main` requires, waits until everyone who wrote one of its commits has accepted
+  it, except the owner (`joelkm`) and bots, and an acceptance is recorded on the branch `cla-signatures`
+  (`signatures.json`, written only by the bot), where it counts for both repositories. After a change to `CLA.md`'s
+  version, everyone accepts it again: run the workflow by hand to check every open pull request again.
 - **English** for code, commands, messages and docs.
 
 ## Layout
@@ -255,6 +259,7 @@ and scripts explore workspaces and keep a local folder in sync. The server and t
 | `Dockerfile`, `.github/workflows/image.yml` | The command's container image and the workflow that publishes it (see How to work) |
 | `.github/workflows/ci.yml` | Every pull request and push to `main`: the typecheck and `bun test` on Linux, with fontego-app's `main` next to the repo for the server the tests start; the release's files built once (`build`), and each executable tried on its own system (`system`: Linux x64 and arm64, macOS on Apple silicon and Intel, Windows), with `build.test.ts`, `macho.test.ts` and then the other tests; `systems`, which `main` requires, fails unless every system passed. No secrets, so forks run it too |
 | `.github/workflows/release.yml` | A release, by hand (Run workflow, with the version): the whole CI on main's commit, then a draft release with the files it tried and their attestation (see Releasing) |
+| `.github/workflows/cla.yml`, `scripts/cla.ts` | The contributor agreement's bot (see Copyright and contributions); fontego-app's `cla.yml` runs this same script |
 | `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `.github/ISSUE_TEMPLATE/`, `.github/pull_request_template.md` | What GitHub shows: how to contribute and accept the CLA, how to report a flaw privately and which versions get fixes, the Contributor Covenant 3.0, and the forms for issues and pull requests |
 | `cli/src/client.ts` | HTTP client for `/v1`: a token per request, only to the instance's origin under its `/v1/` and following no redirect, and one more try after renewing on a 401. Event streams (`events` for watch, `personEvents` for `fontego events`): the server says how often it beats in `ready`, and a line silent for two and a half beats is taken as dead, so the caller connects again |
 | `cli/src/commands/live.ts` | `fontego events`: the person's stream (commits, who is in each workspace, changes in their list, and what to read again: their preferences, the accounts people see), one line per event or one JSON object per line, connecting again by itself. `who` and `here` come from the server |
@@ -333,6 +338,7 @@ bun run build --only linux-x64 --out /tmp/fontego-dist
   keychain, as a person's does (CI only: never on a person's machine).
 - `cli/test/macho.test.ts` builds the two macOS executables and checks their signatures (arm64 ad hoc with every page
   hash right, x64 none), and on a Mac, macOS's own `codesign --verify` and Rosetta running the x64 one.
+- `cli/test/cla.test.ts` runs the CLA bot against a stand-in for GitHub's API.
 - **Every test runs on every system** (the `system` jobs of CI), so one that needs what a system lacks says so: on
   Windows, POSIX modes, signals, shell scripts as stand-in programs, pipes in a folder, chmod closing a folder
   (`WINDOWS` in `cli/test/server.ts`, with the reason next to each `skipIf`); `script(1)` as Linux has it. A test

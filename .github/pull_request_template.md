@@ -12,10 +12,10 @@
 ## Contributor agreement
 
 <!--
-Your first pull request to Fontego can't be merged until you accept the contributor agreement (CLA.md). Post this
-comment on the pull request, as you, once:
+A pull request is merged once everyone who wrote its commits has accepted the contributor agreement (CLA.md): a bot
+checks it (the check `cla`) and says who still has to. To accept it, post this comment on the pull request, as you:
 
 I have read the Fontego Contributor License Agreement (CLA.md) and I accept it.
 
-Later pull requests don't need it.
+You do it once, for every Fontego repository.
 -->
