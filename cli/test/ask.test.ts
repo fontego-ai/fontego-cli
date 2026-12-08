@@ -124,6 +124,15 @@ describe.skipIf(process.platform !== "linux")("at a terminal, a person picks wha
     expect(r.shown).toContain("Commands go to here");
   });
 
+  test("a token to revoke is picked from its list, by its name", async () => {
+    const made = JSON.parse((await fontego(["account", "tokens", "create", "for-ci", "--all", "--json"])).out);
+    const r = await inTerminal(["account", "tokens", "revoke"], [["ID (From fontego account tokens):", "\r"]]);
+    expect([r.steps, r.code]).toEqual([1, 0]);
+    expect(r.shown).toContain("for-ci · read, ends");
+    expect(r.shown).toContain(`Same as: fontego account tokens revoke ${made.id}`);
+    expect(r.shown).toContain(`Token ${made.id} revoked`);
+  }, 20_000);
+
   test("a folder that isn't one of this machine's copies: its person is asked first, and only a yes syncs it", async () => {
     const dir = tempDir("fontego-ask-planted-");
     await saveState(dir, newState(s.url, "notes", "Someone else"));
