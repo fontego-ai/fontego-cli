@@ -314,11 +314,11 @@ bun run build --only linux-x64 --out /tmp/fontego-dist
   `npm view` shows it, and publishing it again then fails with 409). The artifact is kept 14 days. 0.1.0 to 0.3.0
   went out by hand, from a local build; `fontego@0.0.0`, which only held the name, is deprecated.
   `https://fontego.ai/install.sh` redirects to the latest release's `install.sh`. macOS: Bun signs the arm64
-  executable ad hoc, as an arm64 Mac requires, but writes the hash of the last page of the code wrong (Bun 1.3: it
-  hashes it as a whole page), so `codesign --verify` and Gatekeeper call the signature invalid; the build writes those
-  hashes again (`rehashPages` in `scripts/macho.ts`), which an ad hoc signature allows, and checks them all
-  (`badPages`). The x64 one would keep the Bun runtime's own signature, which no longer matches the file (a Mac kills
-  such a program), so the build takes it out: an Intel Mac or Rosetta runs it unsigned. Neither is notarized, which
+  executable ad hoc, as an arm64 Mac requires, and the build checks that every page's hash is the one macOS computes
+  (`badPages` in `scripts/macho.ts`; Bun 1.3 hashed the last page of the code as a whole page, and `codesign --verify`
+  and Gatekeeper then called the signature invalid). The x64 one would keep the Bun runtime's own signature, which no
+  longer matches the file (a Mac kills such a program), so the build takes it out: an Intel Mac or Rosetta runs it
+  unsigned (Bun has one runtime for macOS x64: its "baseline" is the same file). Neither is notarized, which
   takes Apple's tools and a paid Apple developer account; `install.sh` downloads with curl, which doesn't mark the file
   as downloaded (quarantine), so Gatekeeper doesn't look at it.
 - **The container image** (`Dockerfile`): the same executable as a release (`scripts/build.ts`), on Debian slim with

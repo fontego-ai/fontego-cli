@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { badPages, codeSignature, rehashPages, stripSignature } from "../../scripts/macho.ts";
+import { badPages, codeSignature, stripSignature } from "../../scripts/macho.ts";
 import { tempDir } from "./server.ts";
 
 const ROOT = resolve(import.meta.dir, "../..");
@@ -78,10 +78,11 @@ describe("stripSignature", () => {
 });
 
 /**
- * A Mach-O signed ad hoc the way Bun 1.3.14 does it: 10000 bytes of code in pages of 4 KB, hashed with SHA-256, the
- * last page (which ends at 10000, partway through it) hashed as a whole page with the signature taken as zeros.
+ * A Mach-O signed ad hoc: 10000 bytes of code in pages of 4 KB, hashed with SHA-256. The last page ends at 10000,
+ * partway through it: macOS hashes it up to there, and Bun 1.3 hashed it as a whole page, with the signature taken as
+ * zeros (`wholeLastPage`).
  */
-function bunSigned(): Buffer {
+function adhocSigned(wholeLastPage: boolean): Buffer {
   const codeLimit = 10_000;
   const slots = 3;
   const ident = Buffer.from("a.out\0");
@@ -119,28 +120,22 @@ function bunSigned(): Buffer {
   ident.copy(b, cd + cdHeader);
   const sha = (x: Buffer) => new Bun.CryptoHasher("sha256").update(x).digest();
   for (let p = 0; p < slots; p++) {
-    const page = Buffer.alloc(4096);
-    b.copy(page, 0, p * 4096, Math.min((p + 1) * 4096, codeLimit));
+    const end = Math.min((p + 1) * 4096, codeLimit);
+    const page = wholeLastPage ? Buffer.alloc(4096) : Buffer.alloc(end - p * 4096);
+    b.copy(page, 0, p * 4096, end);
     sha(page).copy(b, cd + cdHeader + ident.length + p * 32);
   }
   return b;
 }
 
-describe("rehashPages", () => {
-  test("writes again the hash of the last page as macOS computes it, up to the end of the code, and nothing else", () => {
-    const b = bunSigned();
-    expect(badPages(b)).toEqual([2]);
-    const fixed = rehashPages(b);
-    expect(badPages(fixed)).toEqual([]);
-    expect([...fixed].filter((x, i) => x !== b[i]).length).toBeLessThanOrEqual(32);
-    expect(codeSignature(fixed)).toEqual(codeSignature(b));
-    expect(rehashPages(fixed).equals(fixed)).toBe(true);
-  });
-
-  test("refuses a signature made with a certificate, which writing its hashes again would break", () => {
-    const b = bunSigned();
-    b.writeUInt32BE(0x20000, 10_000 + 20 + 12); // not ad hoc any more
-    expect(() => rehashPages(b)).toThrow("isn't ad hoc");
+describe("badPages", () => {
+  test("finds a page whose hash isn't the one macOS computes, up to the end of the code, and only that one", () => {
+    expect(codeSignature(adhocSigned(false))).toEqual({ offset: 10_000, size: 20 + 52 + 6 + 3 * 32, adhoc: true });
+    expect(badPages(adhocSigned(false))).toEqual([]);
+    expect(badPages(adhocSigned(true))).toEqual([2]);
+    const changed = adhocSigned(false);
+    changed[5000] = changed[5000]! ^ 1; // a byte of the code changed after signing
+    expect(badPages(changed)).toEqual([1]);
   });
 });
 
@@ -185,13 +180,19 @@ describe("the macOS executables of a release", () => {
     expect([version.exitCode, version.stderr.toString()]).toEqual([0, ""]);
   });
 
-  // npm under an x64 Node on Apple silicon installs the x64 executable, which Rosetta runs, unsigned. There Bun's
-  // runtime warns at every command that the CPU lacks AVX: Bun 1.3.14 has no other runtime for macOS on x64 (its
-  // "baseline" is the same file), so that warning is all it may say on stderr.
+  // npm under an x64 Node on Apple silicon installs the x64 executable, which Rosetta runs, unsigned. Bun has one
+  // runtime for macOS on x64 (its "baseline" is the same file); Bun 1.3's warned there at every command that the CPU
+  // lacked AVX, and Bun 1.4's says nothing. Rosetta translates a program whole the first time it runs, before it
+  // starts: GitHub's virtual Mac took over 30 s for Bun 1.4's (about 100 MB), so that first run gets its time.
   const rosetta = process.platform === "darwin" && process.arch === "arm64" && Bun.spawnSync(["arch", "-x86_64", "/usr/bin/true"]).exitCode === 0;
-  test.if(rosetta)("on Apple silicon, Rosetta runs the x64 one", () => {
-    const version = Bun.spawnSync(["arch", "-x86_64", join(out, "release", "fontego-darwin-x64"), "version"], { stdout: "pipe", stderr: "pipe" });
-    const stderr = version.stderr.toString().replace(/^warn: CPU lacks AVX support, strange crashes may occur\. Reinstall Bun or use \*-baseline build:\n\s+https:\S+\n/, "");
-    expect([version.exitCode, stderr, version.stdout.toString().trim()]).toEqual([0, "", expect.stringMatching(/^\d+\.\d+\.\d+/)]);
-  });
+  test.if(rosetta)(
+    "on Apple silicon, Rosetta runs the x64 one, and it says nothing else",
+    () => {
+      const t0 = performance.now();
+      const version = Bun.spawnSync(["arch", "-x86_64", join(out, "release", "fontego-darwin-x64"), "version"], { stdout: "pipe", stderr: "pipe", timeout: 240_000 });
+      console.log(`Rosetta: the first run took ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+      expect([version.exitCode, version.stderr.toString(), version.stdout.toString().trim()]).toEqual([0, "", expect.stringMatching(/^\d+\.\d+\.\d+/)]);
+    },
+    300_000,
+  );
 });
