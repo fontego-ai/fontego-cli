@@ -190,6 +190,9 @@ A synced folder is a normal folder with a hidden \`.fontego/\` (don't touch it).
   or rejected path (the hint names its pattern); \`fontego sync\` reports them in \`skipped\` the first time and in
   \`setAside\` after that, and keeps the file here. To keep a file here for good without sending it, list it in
   \`.fontegoignore\` (every copy) or \`.fontego/ignore\` (only this one).
+- Files that make agents or tools run code by themselves (\`.mcp.json\`, \`.claude/settings.json\`, \`.npmrc\`,
+  \`bunfig.toml\` and the like) never sync, either way, whatever the server's rules say: the ones here are listed in
+  \`codeFiles\` and stay here; the workspace's stay there, set aside (\`fontego cat\` reads one, if your person asks).
 - What those rules ignore doesn't come down either, unless this copy already has it: a file of the workspace's that
   they ignore stays on the server, named in \`leftOnServer\` (by \`fontego sync\` the first time, by \`fontego status\`
   always) with the rule. It isn't missing: read it with \`fontego cat\` if you need it, and don't change the rules

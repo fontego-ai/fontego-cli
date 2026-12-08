@@ -1,6 +1,17 @@
 // The local side of sync: scanning the folder, reading and writing files safely.
 
-import { blobHash, MAX_PATH, MAX_SEGMENT, normalizePath, PathError, symlinkProblem, symlinkTarget, windowsNameProblem } from "@fontego/core";
+import {
+  blobHash,
+  DEFAULT_REJECTED_PATHS,
+  MAX_PATH,
+  MAX_SEGMENT,
+  normalizePath,
+  PathError,
+  patternFor,
+  symlinkProblem,
+  symlinkTarget,
+  windowsNameProblem,
+} from "@fontego/core";
 import { constants, realpathSync } from "node:fs";
 import { link, lstat, mkdir, open, readdir, readlink, rename, rm, rmdir, symlink, writeFile } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
@@ -133,6 +144,12 @@ export interface ScanResult {
    * target, which may name a folder of this machine. Not taken for deleted either.
    */
   unsentLinks: Array<{ path: string; reason: string }>;
+  /**
+   * Files here that would make agents or tools run code (runsCodeHere), with the pattern each matches: never sent,
+   * whatever the server's rules say, as the workspace's never come down. Not in `files`, nor taken for deleted (a copy
+   * from before kept some in its state: loadState forgets them).
+   */
+  codeFiles: Array<{ path: string; pattern: string }>;
 }
 
 /**
@@ -190,6 +207,7 @@ export async function scan(root: string, rules: IgnoreRules, tracked: Record<str
   const trackedIgnored: ScanResult["trackedIgnored"] = [];
   const unreadable: Unreadable[] = [];
   const unsentLinks: ScanResult["unsentLinks"] = [];
+  const codeFiles: ScanResult["codeFiles"] = [];
   const trackedPaths = Object.keys(tracked);
 
   const add = async (path: string, match?: IgnoreMatch) => {
@@ -204,6 +222,11 @@ export async function scan(root: string, rules: IgnoreRules, tracked: Record<str
       return;
     }
     if (!entry) return;
+    const pattern = runsCodeHere(key, entry.mode);
+    if (pattern) {
+      codeFiles.push({ path: key, pattern });
+      return;
+    }
     if (link) {
       unsentLinks.push({ path: key, reason: link });
       return;
@@ -292,6 +315,7 @@ export async function scan(root: string, rules: IgnoreRules, tracked: Record<str
     trackedIgnored: trackedIgnored.sort((a, b) => a.path.localeCompare(b.path)),
     unreadable: unreadable.sort((a, b) => a.path.localeCompare(b.path)),
     unsentLinks: unsentLinks.sort((a, b) => a.path.localeCompare(b.path)),
+    codeFiles: codeFiles.sort((a, b) => a.path.localeCompare(b.path)),
   };
 }
 
@@ -299,6 +323,25 @@ export async function scan(root: string, rules: IgnoreRules, tracked: Record<str
 async function linkProblem(root: string, path: string, key: string): Promise<string | null> {
   const problem = symlinkProblem(key, new TextEncoder().encode(toPosix(await readlink(join(root, path)))));
   return problem ? `it is ${problem.why}, so it isn't sent` : null;
+}
+
+/**
+ * The pattern of a file sync never writes here, whatever the server sends: one of the files that make agents or tools
+ * on this machine run code (core's DEFAULT_REJECTED_PATHS, the floor no server can lower), or a symlink that would lead
+ * files into one. Undefined for any other path.
+ */
+export const runsCodeHere = (path: string, mode: string): string | undefined => patternFor(DEFAULT_REJECTED_PATHS, path, mode === "120000");
+
+/** A file of the server's that sync won't write here: it would make agents or tools here run code (runsCodeHere). */
+export class RunsCodeError extends Error {
+  constructor(
+    readonly path: string,
+    readonly pattern: string,
+  ) {
+    super(
+      `Left ${JSON.stringify(path)} alone: it is a file that makes agents or tools here run code (it matches ${pattern}), and fontego never writes one, whatever the server's rules say.`,
+    );
+  }
 }
 
 /**
@@ -398,6 +441,16 @@ export async function stillInTheWay(root: string, b: Blocker): Promise<boolean> 
   return b.is === "folder" ? st.isDirectory() : b.is === "symlink" ? st.isSymbolicLink() : !st.isDirectory();
 }
 
+/**
+ * Refuses to write a file that would make agents or tools here run code (runsCodeHere), before anything is made for it
+ * (not even its folders). Every write of what the server sends goes through writeLocal or replaceIf, which ask this
+ * first: the last word, whatever path led there.
+ */
+function neverCode(path: string, mode: string) {
+  const pattern = runsCodeHere(path, mode);
+  if (pattern) throw new RunsCodeError(path, pattern);
+}
+
 /** Writes the bytes to a new temporary file inside the folder (so a rename or link to their place stays on one disk). */
 async function prepare(root: string, path: string, bytes: Uint8Array, mode: string): Promise<string> {
   const tmp = join(await tmpDir(root), randomBytes(8).toString("hex"));
@@ -453,6 +506,7 @@ async function makeFolders(root: string, path: string) {
 
 /** Writes a file atomically (temp file + rename) and returns its new entry. */
 export async function writeLocal(root: string, path: string, bytes: Uint8Array, mode: string): Promise<LocalEntry> {
+  neverCode(path, mode);
   await insideRoot(root, path);
   const full = join(root, path);
   await makeFolders(root, path);
@@ -555,6 +609,7 @@ export async function replaceIf(
   expected: LocalEntry | undefined,
   opts: { who: string; keepAs?: string },
 ): Promise<{ entry: LocalEntry | null; keptAs?: string } | null> {
+  if (next) neverCode(path, next.mode);
   await insideRoot(root, path);
   const full = join(root, path);
   const dir = await tmpDir(root);

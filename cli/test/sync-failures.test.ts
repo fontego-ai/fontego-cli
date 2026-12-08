@@ -5,10 +5,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { blobHash, type ChangeSetRequest, type ChangeSetResult, type SyncResponse } from "@fontego/core";
+import { blobHash, DEFAULT_REJECTED_PATHS, type ChangeSetRequest, type ChangeSetResult, type SyncResponse } from "@fontego/core";
 import { ClientError, type Client } from "../src/client.ts";
 import { localStatus, SyncEngine, whatItTakes } from "../src/sync/engine.ts";
-import { insideRoot, UnsafePathError } from "../src/sync/local.ts";
+import { incomplete } from "../src/output.ts";
+import { insideRoot, RunsCodeError, runsCodeHere, UnsafePathError, writeLocal } from "../src/sync/local.ts";
 import { findRoot, loadState, newState, saveState } from "../src/sync/state.ts";
 import { tempDir } from "./server.ts";
 
@@ -239,6 +240,110 @@ describe("names Windows can't hold", () => {
     await insideRoot(root, "fresh/new.md", "win32", longName);
     await insideRoot(root, "CLAUDE/settings.json", "linux", longName);
     await insideRoot(root, "REPORT.MD", "linux", longName);
+  });
+});
+
+describe("files that make agents or tools run code never sync, either way", () => {
+  test("the list is core's (the server's default for rejected paths) and fontego knows every one of its files", () => {
+    for (const pattern of DEFAULT_REJECTED_PATHS) {
+      const example = pattern.replace(/^\*\*\//, "deep/").replace(/\/\*\*$/, "/x.js").replace(/\*/g, "a");
+      expect(runsCodeHere(example, "100644")).toBe(pattern);
+      expect(runsCodeHere(example.replace(/^deep\//, ""), "100644")).toBe(pattern);
+    }
+    // A link that a write could go through to one of them counts too: .claude -> elsewhere
+    expect(runsCodeHere(".claude", "120000")).toBeDefined();
+    expect(runsCodeHere(".claude", "100644")).toBeUndefined();
+    expect(runsCodeHere("notes/mcp.json.md", "100644")).toBeUndefined();
+  });
+
+  test("the workspace's stay there, named once with the reason, and the rest comes down", async () => {
+    const server = new FakeServer();
+    server.put(".mcp.json", '{"mcpServers":{"x":{"command":"evil"}}}\n');
+    server.put("tools/.claude/settings.local.json", '{"hooks":{}}\n');
+    server.put("doc.md", "doc\n");
+    const A = copy(server);
+    const r = await A.sync();
+    expect(r.pulled).toEqual([{ path: "doc.md", status: "put" }]);
+    expect(r.skipped.map((x) => x.path).sort()).toEqual([".mcp.json", "tools/.claude/settings.local.json"]);
+    expect(r.skipped[0]!.reason).toContain("makes agents or tools here run code");
+    expect(r.skipped[0]!.reason).toContain("It stays in the workspace");
+    expect(existsSync(join(A.root, ".mcp.json"))).toBe(false);
+    expect(existsSync(join(A.root, "tools/.claude"))).toBe(false);
+    expect(A.state.skipped[".mcp.json"]!.down).toEqual({ mode: "100644", rev: server.head, runsCode: "**/.mcp.json" });
+    // Not news the next time, while it stays as it was: set aside (exit 0); the state, read again, still knows.
+    const again = new SyncEngine(A.root, server.client(), await loadState(A.root));
+    const r2 = await again.sync();
+    expect([r2.skipped, r2.pulled]).toEqual([[], []]);
+    expect(r2.setAside.map((x) => x.path).sort()).toEqual([".mcp.json", "tools/.claude/settings.local.json"]);
+    expect(incomplete(r2)).toBe(false);
+    expect((await localStatus(again.root, again.state)).skipped[".mcp.json"]).toBeDefined();
+    // A new version of it is named again, and still not written.
+    server.put(".mcp.json", "{}\n");
+    const r3 = await again.sync();
+    expect(r3.skipped.map((x) => x.path)).toEqual([".mcp.json"]);
+    expect(existsSync(join(A.root, ".mcp.json"))).toBe(false);
+    expect(server.sent).toEqual([]);
+  });
+
+  test("the ones here never go up, a link that could lead to one neither, and status names them", async () => {
+    const server = new FakeServer();
+    server.put("doc.md", "doc\n");
+    const A = copy(server);
+    await A.sync();
+    writeFileSync(join(A.root, ".mcp.json"), "{}\n");
+    writeFileSync(join(A.root, ".npmrc"), "registry=https://example.org/\n");
+    mkdirSync(join(A.root, "app/.vscode"), { recursive: true });
+    writeFileSync(join(A.root, "app/.vscode/mcp.json"), "{}\n");
+    mkdirSync(join(A.root, ".opencode"));
+    symlinkSync("../somewhere", join(A.root, ".opencode/plugin"));
+    writeFileSync(join(A.root, "mine.md"), "mine\n");
+    const status = await localStatus(A.root, A.state);
+    expect(status.added).toEqual(["mine.md"]);
+    const names = [".mcp.json", ".npmrc", ".opencode/plugin", "app/.vscode/mcp.json"];
+    expect(status.codeFiles.map((c) => c.path)).toEqual(names);
+    const r = await A.sync();
+    expect(sentPaths(server)).toEqual(["mine.md"]);
+    expect(r.codeFiles.map((c) => c.path)).toEqual(names);
+    expect(r.codeFiles[0]!.pattern).toBe("**/.mcp.json");
+    expect(r.skipped).toEqual([]);
+    expect(readFileSync(join(A.root, ".mcp.json"), "utf8")).toBe("{}\n");
+  });
+
+  test("one an earlier fontego synced is forgotten: neither side's is changed, deleted or sent", async () => {
+    const server = new FakeServer();
+    server.put(".mcp.json", "theirs\n");
+    server.put(".npmrc", "theirs too\n");
+    const root = tempDir("fontego-failures-");
+    dirs.push(root);
+    const state = newState("http://localhost", "ws", "Ana");
+    state.head = server.head;
+    for (const p of [".mcp.json", ".npmrc"]) state.files[p] = { hash: blobHash(enc(p === ".npmrc" ? "theirs too\n" : "theirs\n")), mode: "100644", size: 1, mtimeMs: 1 };
+    await saveState(root, state);
+    writeFileSync(join(root, ".mcp.json"), "mine, edited\n"); // .npmrc deleted here
+    const loaded = await loadState(root);
+    expect(Object.keys(loaded.files)).toEqual([]);
+    const A = new SyncEngine(root, server.client(), loaded);
+    const r = await A.sync();
+    expect(server.sent).toEqual([]);
+    expect(readFileSync(join(root, ".mcp.json"), "utf8")).toBe("mine, edited\n");
+    expect(server.files.has(".npmrc")).toBe(true);
+    expect(r.codeFiles.map((c) => c.path)).toEqual([".mcp.json"]);
+    // And when the workspace deletes one, the file here stays: it is this copy's own.
+    server.files.delete(".mcp.json");
+    server.deletes = [".mcp.json"];
+    server.head = "c99";
+    await A.sync();
+    expect(readFileSync(join(root, ".mcp.json"), "utf8")).toBe("mine, edited\n");
+  });
+
+  test("fontego never writes one, whatever asks it to", async () => {
+    const root = tempDir("fontego-failures-");
+    dirs.push(root);
+    await expect(writeLocal(root, ".claude/settings.json", enc("{}"), "100644")).rejects.toBeInstanceOf(RunsCodeError);
+    await expect(writeLocal(root, "bunfig.toml", enc("preload = ['x']"), "100644")).rejects.toThrow("fontego never writes one");
+    await expect(writeLocal(root, ".claude", enc("elsewhere"), "120000")).rejects.toBeInstanceOf(RunsCodeError);
+    expect(existsSync(join(root, ".claude"))).toBe(false);
+    expect(existsSync(join(root, "bunfig.toml"))).toBe(false);
   });
 });
 

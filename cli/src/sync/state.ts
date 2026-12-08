@@ -6,7 +6,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { Role } from "@fontego/core";
 import type { IgnoreMatch } from "./ignore.ts";
-import { isWorkspacePath, STATE_DIR, type Blocker, type LocalEntry } from "./local.ts";
+import { isWorkspacePath, runsCodeHere, STATE_DIR, type Blocker, type LocalEntry } from "./local.ts";
 
 export interface SyncState {
   version: 1;
@@ -47,13 +47,14 @@ export interface Skipped {
   by?: Sender;
   /**
    * Set when it is a file of the server's that isn't here (without it, a local file the server refused): its mode and
-   * the commit to bring it from, `hash` being its hash there. With `ignored`, this copy's ignore rules leave it on the
-   * server, by that rule: it comes down once they don't. With `blocker`, what is in its way here, looked at every
-   * round: it comes down once that is gone. With `never`, the path itself can't be here (a name this system doesn't
-   * take, a link that could lead out): it waits until it changes on the server. With none of them, it is tried again
-   * from `retryAt`.
+   * the commit to bring it from, `hash` being its hash there. With `runsCode`, it would make agents or tools here run
+   * code (the pattern it matches), so sync never writes it: it stays in the workspace. With `ignored`, this copy's
+   * ignore rules leave it on the server, by that rule: it comes down once they don't. With `blocker`, what is in its
+   * way here, looked at every round: it comes down once that is gone. With `never`, the path itself can't be here (a
+   * name this system doesn't take, a link that could lead out): it waits until it changes on the server. With none of
+   * them, it is tried again from `retryAt`.
    */
-  down?: { mode: string; rev: string; ignored?: IgnoreRule; blocker?: Blocker; never?: true };
+  down?: { mode: string; rev: string; runsCode?: string; ignored?: IgnoreRule; blocker?: Blocker; never?: true };
 }
 
 /** The rule that ignores a path here: as `IgnoreMatch` says it, without `ignored`. */
@@ -74,11 +75,12 @@ export function newState(url: string, workspace: string, user: string): SyncStat
 /**
  * A record by path with no prototype, so that a file named `constructor`, `toString` or `__proto__` is just a key.
  * Only the paths the server would write are kept from `from`: a key with "..", or one a newer rule refuses (a state
- * edited by hand, planted, or written before the rule), is forgotten, so sync never reads or writes there.
+ * edited by hand, planted, or written before the rule), is forgotten, so sync never reads or writes there. `keep` may
+ * leave out more.
  */
-function pathRecord<T>(from: Record<string, T> = {}): Record<string, T> {
+function pathRecord<T>(from: Record<string, T> = {}, keep: (path: string, value: T) => boolean = () => true): Record<string, T> {
   const record = Object.create(null) as Record<string, T>;
-  for (const [path, value] of Object.entries(from)) if (isWorkspacePath(path)) record[path] = value;
+  for (const [path, value] of Object.entries(from)) if (isWorkspacePath(path) && keep(path, value)) record[path] = value;
   return record;
 }
 
@@ -158,12 +160,16 @@ export async function loadState(root: string): Promise<SyncState> {
     // Who it was refused to, if that doesn't hold: unknown, so it waits as a refusal did before it was kept.
     else if (k.by !== undefined && !validSender(k.by)) delete k.by;
   }
-  return { ...state, files: pathRecord(state.files), skipped };
+  // A file that would make agents or tools here run code isn't synced either way (runsCodeHere): one an earlier fontego
+  // synced is forgotten, so the file here stays as it is, never sent nor taken for deleted.
+  const files = pathRecord(state.files, (path, e) => !runsCodeHere(path, e.mode));
+  return { ...state, files, skipped };
 }
 
 function validDown(d: unknown): boolean {
   const o = d as Skipped["down"] & object;
   if (!o || typeof o !== "object" || typeof o.mode !== "string" || typeof o.rev !== "string") return false;
+  if (o.runsCode !== undefined && typeof o.runsCode !== "string") return false;
   const i = o.ignored;
   if (i !== undefined && (!i || typeof i !== "object" || typeof i.source !== "string")) return false;
   const b = o.blocker;

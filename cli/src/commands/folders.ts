@@ -9,7 +9,7 @@ import { KEYCHAIN_UNAVAILABLE } from "../config.ts";
 import type { Connection } from "../connect.ts";
 import { localStatus, ruleText, SyncEngine, whatItTakes, type EngineOptions, type SyncReport } from "../sync/engine.ts";
 import { loadIgnoreRules, type IgnoreMatch } from "../sync/ignore.ts";
-import { isConflictCopy, own, scan } from "../sync/local.ts";
+import { isConflictCopy, own, runsCodeHere, scan } from "../sync/local.ts";
 import { findRoot, loadState, newState, saveState, statePath, type IgnoreRule } from "../sync/state.ts";
 import { acquireLock, Watcher } from "../sync/watch.ts";
 import { EXIT, incomplete } from "../output.ts";
@@ -111,6 +111,21 @@ export function setAsideLine(r: SyncReport): string | null {
   const more = r.setAside.length - names.length;
   return `Set aside as before: ${names.join(", ")}${more ? ` and ${more} more` : ""} (fontego status says why).`;
 }
+
+/**
+ * The files here that sync leaves out because they would make agents or tools run code, in one line (fontego sync; the
+ * workspace's own are set aside, so setAsideLine says them).
+ */
+export function codeFilesLine(r: SyncReport): string | null {
+  if (!r.codeFiles.length) return null;
+  const names = r.codeFiles.slice(0, 5).map((c) => c.path);
+  const more = r.codeFiles.length - names.length;
+  return `Not synced, as files that make agents or tools run code: ${names.join(", ")}${more ? ` and ${more} more` : ""} (fontego status says more).`;
+}
+
+/** What status says of a file here that sync leaves out because it would make agents or tools run code. */
+const codeFileLine = (c: { path: string; pattern: string }) =>
+  `not synced ${c.path}: it makes agents or tools here run code (it matches ${c.pattern}), so fontego syncs it neither way`;
 
 /** The synced folder a command works on. */
 function rootOf(dirArg: string | undefined): string {
@@ -243,6 +258,7 @@ export const folderCommands: Builtin[] = [
           ...st.deleted.map((p) => `deleted   ${p}`),
           ...st.unreadable.map((u) => `unreadable ${u.path} (${u.reason}): left as it was, nothing in it counts as deleted`),
           ...st.unsentLinks.map((l) => `not sent  ${l.path}: ${l.reason}`),
+          ...st.codeFiles.map(codeFileLine),
           ...Object.entries(st.skipped).map(([p, s]) =>
             s.down
               ? `skipped   ${p}: ${s.reason} ${whatItTakes(s)}`
@@ -277,10 +293,21 @@ export const folderCommands: Builtin[] = [
       const rel = relative(root, abs).split(sep).join("/");
       if (!rel || rel.startsWith("..")) throw new UsageError(`Give a path inside ${root}.`);
       let isDir = given.endsWith("/");
+      let isLink = false;
       try {
-        isDir ||= lstatSync(abs).isDirectory();
+        const st = lstatSync(abs);
+        isDir ||= st.isDirectory();
+        isLink = st.isSymbolicLink();
       } catch {
         // it doesn't exist (yet): check it as a file, or a folder with a trailing /
+      }
+      // Before any rule: a file that would make agents or tools here run code never syncs, whatever the rules say.
+      const runsCode = runsCodeHere(rel.normalize("NFC"), isLink ? "120000" : "100644");
+      if (runsCode) {
+        rc.print({ path: rel, folder: isDir, ignored: true, source: "fontego", pattern: runsCode, runsCode: true }, () =>
+          [`fontego:${runsCode}\t${rel}`, `${rel} would make agents or tools here run code, so fontego syncs it neither way, whatever the ignore rules or the server's rules say.`].join("\n"),
+        );
+        return;
       }
       const state = await loadState(root);
       const rules = await loadIgnoreRules(root);
@@ -323,7 +350,7 @@ export const folderCommands: Builtin[] = [
         const r = await engine.sync();
         const restoring = restore ? [restored.length ? `Bringing back the ${restored.length} file(s) deleted here that the workspace still has.` : "Nothing deleted here to bring back."] : [];
         rc.print({ root, complete: !incomplete(r), ...(restore ? { restored } : {}), ...r }, () =>
-          [...restoring, describeReport(r).join("\n") || "Up to date.", ...heldLines(root, r.held), setAsideLine(r)].filter((l) => l !== null).join("\n"),
+          [...restoring, describeReport(r).join("\n") || "Up to date.", ...heldLines(root, r.held), setAsideLine(r), codeFilesLine(r)].filter((l) => l !== null).join("\n"),
         );
         if (incomplete(r)) process.exitCode = EXIT.partial;
       } finally {

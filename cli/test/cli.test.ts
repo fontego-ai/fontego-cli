@@ -742,14 +742,22 @@ describe("commands the server declares", () => {
     await Bun.write(`${dir}/fine.md`, "fine\n");
     const r = JSON.parse((await fontego(["sync", dir, "--json"])).out);
     expect(r.pushed).toEqual([{ path: "fine.md", status: "put" }]);
-    expect(r.skipped.map((x: any) => x.path).sort()).toEqual([".mcp.json", "AGENTS.md"]);
+    expect(r.skipped.map((x: any) => x.path)).toEqual(["AGENTS.md"]);
     expect(r.skipped.find((x: any) => x.path === "AGENTS.md").reason).toContain("protected path");
+    // A file that makes agents run code isn't even sent: fontego keeps it here, whatever the server's rules say.
+    expect(r.codeFiles).toEqual([{ path: ".mcp.json", pattern: "**/.mcp.json" }]);
     const status = (await fontego(["status", dir])).out;
     expect(status).toContain("skipped   AGENTS.md");
     expect(status).toContain(KEEP_IT_HERE);
+    expect(status).toContain("not synced .mcp.json: it makes agents or tools here run code (it matches **/.mcp.json), so fontego syncs it neither way");
+    const why = await fontego(["check-ignore", join(dir, ".mcp.json"), "--json"]);
+    expect([why.code, JSON.parse(why.out)]).toEqual([0, expect.objectContaining({ ignored: true, source: "fontego", pattern: "**/.mcp.json", runsCode: true })]);
     // The same files again are nothing new: named in one line, and the sync is complete.
     const again = await fontego(["sync", dir]);
-    expect([again.code, again.out.trim()]).toEqual([0, "Up to date.\nSet aside as before: .mcp.json, AGENTS.md (fontego status says why)."]);
+    expect([again.code, again.out.trim()]).toEqual([
+      0,
+      "Up to date.\nSet aside as before: AGENTS.md (fontego status says why).\nNot synced, as files that make agents or tools run code: .mcp.json (fontego status says more).",
+    ]);
 
     expect((await fontego(["workspace", "paths", "notes"])).out).toMatch(/protected\s+\*\*\/AGENTS\.md\s+instance default/);
     expect((await fontego(["workspace", "paths", "protect", "notes", "travel/**"], env)).out).toContain("travel/** is protected in notes.");
@@ -760,7 +768,7 @@ describe("commands the server declares", () => {
     expect(travel.code).toBe(7);
     expect(travel.out).toContain('skipped travel/japan.md: Only an admin of "notes" can write travel/japan.md: it is a protected path. It matches "travel/**"');
     expect(travel.out).toContain(KEEP_IT_HERE);
-    expect(travel.out).toContain("Set aside as before: .mcp.json, AGENTS.md");
+    expect(travel.out).toContain("Set aside as before: AGENTS.md");
     const reject = await fontego(["workspace", "paths", "reject", "notes", "**/*.exe"]);
     expect(reject.code).toBe(5); // Ana is no admin
     expect((await fontego(["workspace", "paths", "reset", "notes"], env)).out).not.toContain("this workspace");
