@@ -3,7 +3,7 @@
 
 import { z } from "zod";
 import { normalizeInstructions } from "./instructions.ts";
-import { normalizeTags } from "./tags.ts";
+import { normalizeTag, normalizeTags } from "./tags.ts";
 import { MAX_TOKEN_WORKSPACES, TOKEN_MAX_DAYS } from "./tokens.ts";
 import { MAX_SESSION_NAME } from "./sessions.ts";
 
@@ -55,6 +55,20 @@ export const TagList = z.union([z.array(z.string().max(200)).max(100), z.string(
   }
   return r.tags;
 });
+
+/** One tag, written the way it is kept (normalizeTag): the new name of a tag a server admin renames everywhere. */
+export const TagName = z.string().max(200).transform((value, ctx) => {
+  const r = normalizeTag(value);
+  if ("problem" in r) {
+    ctx.addIssue({ code: "custom", message: r.problem });
+    return z.NEVER;
+  }
+  return r.tag;
+});
+
+/** Renaming a tag in every workspace that has it (PATCH /admin/tags/{tag}). */
+export const RenameTagBody = z.object({ name: TagName });
+export type RenameTagRequest = z.input<typeof RenameTagBody>;
 
 /**
  * A workspace's instructions for agents (instructions.ts): a JSON list of paths, or text with the paths split by commas
@@ -370,8 +384,12 @@ export const TreeQuery = z.object({ path: Opt, rev: Opt, recursive: Flag, last: 
 export const LineRange = z.string().regex(/^[1-9][0-9]{0,9}(-([1-9][0-9]{0,9})?)?$/, "lines go like 120-200, 120- (to the end) or 120");
 /** lines: only those lines of a text file (the answer says which in x-lines, and how many it has in x-total-lines) */
 export const FileQuery = z.object({ rev: Opt, meta: Flag, download: Flag, lines: LineRange.optional() });
-/** files=1: each commit's files (Commit.files) */
-export const HistoryQuery = z.object({ path: Opt, rev: Opt, limit: Opt, files: Flag });
+/**
+ * files=1: each commit's files (Commit.files). `cursor` is the `next` of the answer before: it keeps that page's
+ * revision and path, so the commits made since never move it; it goes without `rev`.
+ */
+export const HistoryQuery = z.object({ path: Opt, rev: Opt, limit: Opt, files: Flag, cursor: Opt });
+export type HistoryRequest = z.input<typeof HistoryQuery>;
 
 /**
  * The changes of every workspace someone can read, newest first. `person` is an account's id or an email (an email
