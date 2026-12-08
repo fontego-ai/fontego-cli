@@ -491,6 +491,23 @@ describe("commands the server declares", () => {
     expect(forAdmin).toMatch(/account active · last active \d{4}-\d\d-\d\d/);
   });
 
+  test("people with a token: only the people of its workspaces, and it says so", async () => {
+    const fay = await s.person("fay@example.org", "Fay");
+    const token = { FONTEGO_URL: s.url, FONTEGO_TOKEN: s.token("ana@example.org", { workspaces: ["notes"] }) };
+    const list = await fontego(["people"], token);
+    expect(list.out).toMatch(/ana@example\.org\s+Ana\b/);
+    expect(list.out).not.toContain("fay@example.org");
+    expect(list.out.trimEnd().split("\n").at(-1)).toBe("Only the people of the workspaces this token reaches, and you.");
+    expect(JSON.parse((await fontego(["people", "--json"], token)).out).seenBy).toBe("token");
+    // Fay shares no workspace with it: for the token, she doesn't exist
+    const hidden = await fontego(["people", "show", String(fay.id), "--json"], token);
+    expect(hidden.code).toBe(3);
+    expect(JSON.parse(hidden.out).error.hint).toBe("This token sees only the people of the workspaces it reaches: `fontego people` lists them.");
+    // Signed in, Ana sees her, and no such line
+    expect((await fontego(["people"])).out).toContain("fay@example.org");
+    expect((await fontego(["people"])).out).not.toContain("Only the people");
+  });
+
   test("your account: who you are, your name, your sessions", async () => {
     const eli = await s.person("eli@example.org", "Eli");
     const as = { FONTEGO_URL: s.url, FONTEGO_TOKEN: eli.token };
