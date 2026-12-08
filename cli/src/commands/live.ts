@@ -1,8 +1,9 @@
 // `fontego events`: what happens in your workspaces, as it happens. The same stream the web app listens to (GET
-// /v1/events): commits, who is in each workspace when that changes, and changes in the workspaces you see. It
-// connects again by itself when the line drops; a script or an agent can wait on it for the next change.
+// /v1/events): commits, who is in each workspace when that changes, changes in the workspaces you see and in the lines
+// of their top folders. It connects again by itself when the line drops; a script or an agent can wait on it for the
+// next change.
 
-import { localTime, type ClosedEvent, type CommitEvent, type ConversationEvent, type PresenceEntry, type PresenceEvent, type ReadyEvent, type WorkspacesEvent } from "@fontego/core";
+import { localTime, type ClosedEvent, type CommitEvent, type ConversationEvent, type FoldersEvent, type PresenceEntry, type PresenceEvent, type ReadyEvent, type WorkspacesEvent } from "@fontego/core";
 import { ClientError } from "../client.ts";
 import type { Builtin } from "./command.ts";
 
@@ -34,6 +35,10 @@ export function describeEvent(type: string, data: unknown): string | null {
   if (type === "workspaces") {
     const w = data as WorkspacesEvent;
     return `your workspaces changed${w.workspace ? ` (${w.workspace})` : ""}: fontego workspaces`;
+  }
+  if (type === "folders") {
+    const f = data as FoldersEvent;
+    return `${f.workspace}  what goes in its top folders changed: fontego workspace folders ${f.workspace}`;
   }
   if (type === "conversation") {
     const c = data as ConversationEvent;
