@@ -51,6 +51,12 @@ export interface Holder {
   pid: number;
   host: string;
   command?: string;
+  /**
+   * Random, one per lock: a pid alone names a process only while it runs. Windows soon gives a gone process's number
+   * to a new one, whose lock would then read as the stale one a slower process judged, and be deleted under it.
+   * Locks of older versions have none.
+   */
+  id?: string;
 }
 
 /**
@@ -68,14 +74,16 @@ async function holderOf(path: string): Promise<Holder | null> {
   try {
     const h = JSON.parse(text) as Holder | number;
     if (typeof h === "number" && Number.isInteger(h) && h > 0) return { pid: h, host: hostname() };
-    if (h && typeof h === "object" && typeof h.pid === "number") return { pid: h.pid, host: String(h.host ?? hostname()), command: h.command };
+    if (h && typeof h === "object" && typeof h.pid === "number") {
+      return { pid: h.pid, host: String(h.host ?? hostname()), command: h.command, id: typeof h.id === "string" ? h.id : undefined };
+    }
   } catch {
     // not JSON
   }
   return { pid: -1, host: hostname() };
 }
 
-const sameHolder = (a: Holder, b: Holder) => a.pid === b.pid && a.host === b.host;
+const sameHolder = (a: Holder, b: Holder) => a.pid === b.pid && a.host === b.host && a.id === b.id;
 
 /**
  * Makes a file with this text in one step, already whole: written to a temporary file first, then linked into place
@@ -160,7 +168,7 @@ export async function acquireLock(root: string, command = "fontego"): Promise<()
   await mkdir(dir, { recursive: true });
   const path = join(dir, "lock");
   const takeover = `${path}.takeover`;
-  const me: Holder = { pid: process.pid, host: hostname(), command };
+  const me: Holder = { pid: process.pid, host: hostname(), command, id: randomBytes(8).toString("hex") };
   const deadline = Date.now() + 5_000;
   while (Date.now() < deadline) {
     if (await create(path, JSON.stringify(me))) {

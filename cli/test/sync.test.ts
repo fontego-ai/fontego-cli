@@ -252,6 +252,22 @@ describe("sync between two copies", () => {
     expect(readdirSync(join(A.root, ".fontego")).filter((n) => n.startsWith("lock"))).toEqual([]);
   });
 
+  test("nor the one a new process took with the stale one's number, which Windows soon gives again", async () => {
+    const lock = join(A.root, ".fontego/lock");
+    const gone = { pid: Bun.spawnSync(["true"]).pid, host: hostname() };
+    const release = await acquireLock(A.root, "fontego watch");
+    const taken = JSON.parse(readFileSync(lock, "utf8"));
+    expect(taken.id).toMatch(/^[0-9a-f]{16}$/);
+    // The new process got the number of the one that left the stale lock: only the lock's id tells them apart.
+    const newer = { ...taken, pid: gone.pid };
+    writeFileSync(lock, JSON.stringify(newer));
+    await removeIfHeldBy(lock, gone);
+    expect(JSON.parse(readFileSync(lock, "utf8"))).toEqual(newer);
+    writeFileSync(lock, JSON.stringify(taken));
+    await release();
+    expect(existsSync(lock)).toBe(false);
+  });
+
   test("of several processes at once, never two inside, a lock left behind included", async () => {
     const lock = join(A.root, ".fontego/lock");
     for (let round = 0; round < 3; round++) {
