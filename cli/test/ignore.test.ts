@@ -8,7 +8,7 @@ import { localStatus } from "../src/sync/engine.ts";
 import { loadIgnoreRules } from "../src/sync/ignore.ts";
 import { newState } from "../src/sync/state.ts";
 import { scan } from "../src/sync/local.ts";
-import { tempDir } from "./server.ts";
+import { tempDir, WINDOWS } from "./server.ts";
 
 const dirs: string[] = [];
 afterAll(() => {
@@ -87,7 +87,8 @@ describe("ignore rules", () => {
     mkdirSync(join(root, "a"));
     symlinkSync("../inside.txt", join(root, "a/.fontegoignore")); // to a file in the folder, still a link
     mkdirSync(join(root, "b"));
-    expect(Bun.spawnSync(["mkfifo", join(root, "b/.fontegoignore")]).exitCode).toBe(0); // nobody ever writes to it
+    // Nobody ever writes to it. Windows has no named pipes in a folder.
+    if (!WINDOWS) expect(Bun.spawnSync(["mkfifo", join(root, "b/.fontegoignore")]).exitCode).toBe(0);
     const rules = await loadIgnoreRules(root);
     await rules.prepare("a/x.log");
     await rules.prepare("b/x.log");
@@ -95,11 +96,11 @@ describe("ignore rules", () => {
     expect(rules.problems.map((p) => [p.source, p.reason])).toEqual([
       [".fontegoignore", "it is a symlink, and ignore rules are read only from a plain file, so its rules don't count"],
       ["a/.fontegoignore", "it is a symlink, and ignore rules are read only from a plain file, so its rules don't count"],
-      ["b/.fontegoignore", "it isn't a plain file, so its rules don't count"],
+      ...(WINDOWS ? [] : [["b/.fontegoignore", "it isn't a plain file, so its rules don't count"]]),
     ]);
     // fontego status names them.
     const st = await localStatus(root, newState("http://localhost", "ws", "Ana"));
-    expect(st.rulesNotRead.map((p) => p.source)).toEqual([".fontegoignore", "a/.fontegoignore", "b/.fontegoignore"]);
+    expect(st.rulesNotRead.map((p) => p.source)).toEqual([".fontegoignore", "a/.fontegoignore", ...(WINDOWS ? [] : ["b/.fontegoignore"])]);
   });
 
   test("only the first MiB of an ignore file counts", async () => {

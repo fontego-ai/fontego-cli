@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { blobHash } from "@fontego/core";
-import { startTestServer, tempDir, type TestServer } from "./server.ts";
+import { startTestServer, tempDir, WINDOWS, type TestServer } from "./server.ts";
 import { Client, ClientError } from "../src/client.ts";
 import { HOLD_DELETES_MIN, heldDeletions, localStatus, SyncEngine } from "../src/sync/engine.ts";
 import { incomplete } from "../src/output.ts";
@@ -782,7 +782,8 @@ describe("big sends go in batches the server takes", () => {
 });
 
 describe("a folder that can't be read is not a deleted one", () => {
-  test("nothing in it is sent or deleted, the server's edits to it wait, and it catches up once readable", async () => {
+  // chmod doesn't close a folder on Windows.
+  test.skipIf(WINDOWS)("nothing in it is sent or deleted, the server's edits to it wait, and it catches up once readable", async () => {
     if (process.getuid?.() === 0) return; // root reads every folder, whatever its permissions
     const onServer = async (path: string) => (await s.call(s.adminToken, "GET", `/v1/workspaces/perm/files/${path}`)).status === 200;
     await s.call(s.adminToken, "POST", "/v1/workspaces", { slug: "perm" });
@@ -997,8 +998,7 @@ describe("what a copy ignores doesn't come down to it either", () => {
     expect(r.leftOnServer.map((l) => l.path)).toEqual(["linked/a.tmp", "node_modules/pkg/index.js"]);
     expect(r.skipped).toEqual([]);
     expect(readdirSync(join(elsewhere, "pkg"))).toEqual([]);
-    rmSync(join(B.root, "node_modules"));
-    rmSync(join(B.root, "linked"));
+    for (const link of ["node_modules", "linked"]) (WINDOWS ? rmdirSync : rmSync)(join(B.root, link)); // a link to a folder is one on Windows
     rules(B, "");
     await B.sync();
   });
@@ -1121,7 +1121,10 @@ describe("a symlink here that could point outside the folder", () => {
     for (let round = 1; round <= 2; round++) {
       const r = await A.sync();
       expect(r.unsentLinks.map((l) => l.path)).toEqual(["downloads", "start.md", "up"]);
-      expect(r.unsentLinks[0]!.reason).toBe("it is a symlink to an absolute path, so it isn't sent");
+      // Windows writes an absolute target with its drive (C:/tmp), which is reason enough on its own.
+      expect(r.unsentLinks[0]!.reason).toBe(
+        WINDOWS ? "it is a symlink whose target has a backslash, a colon or a control character, so it isn't sent" : "it is a symlink to an absolute path, so it isn't sent",
+      );
       expect(incompleteFree(r)).toBe(true);
     }
     const tree = (await s.call(ana.token, "GET", "/v1/workspaces/links/tree?recursive=1")).data.entries.map((e: any) => e.path).sort();

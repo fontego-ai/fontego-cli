@@ -22,7 +22,7 @@ import {
 } from "../src/auth.ts";
 import { Client, ClientError } from "../src/client.ts";
 import { credentialStore, instanceUrl, isLoopback, saveInstance, sameInstance, withLock, type Credential } from "../src/config.ts";
-import { tempDir } from "./server.ts";
+import { tempDir, WINDOWS } from "./server.ts";
 
 const dirs: string[] = [];
 const scratch = (prefix: string) => {
@@ -221,7 +221,8 @@ describe("what fontego opens in the browser", () => {
     expect(openerCommand(link, "linux", { FONTEGO_BROWSER: "none" })).toBeNull();
   });
 
-  test("only http(s) links open", async () => {
+  // The browser here is a shell script, which Windows doesn't run.
+  test.skipIf(WINDOWS)("only http(s) links open", async () => {
     const browser = fakeBrowser();
     const env = { FONTEGO_BROWSER: browser.program };
     for (const other of ["file:///etc/passwd", "javascript:alert(1)", "ms-settings:", "not a link"]) expect(openInBrowser(other, env)).toBe(false);
@@ -248,7 +249,8 @@ describe("what fontego opens in the browser", () => {
     expect(secretLinkWay("win32", { path: "/var/lib/snapd/desktop/applications/x.desktop" })).toBe("page");
   });
 
-  test("the default browser's desktop entry is looked for as XDG says: data home, then each data dir", () => {
+  // XDG's folders are Linux's, and so are their paths here.
+  test.skipIf(WINDOWS)("the default browser's desktop entry is looked for as XDG says: data home, then each data dir", () => {
     const there = (paths: string[]) => (p: string) => paths.includes(p);
     const env = { HOME: "/home/ana", XDG_DATA_DIRS: "/usr/share:/var/lib/snapd/desktop" };
     expect(desktopEntryPath("firefox_firefox.desktop", env, there(["/var/lib/snapd/desktop/applications/firefox_firefox.desktop"]))).toBe(
@@ -261,7 +263,8 @@ describe("what fontego opens in the browser", () => {
     expect(desktopEntryPath("b.desktop", env, there([]))).toBeNull();
   });
 
-  test("to a sandboxed browser the link goes straight, with no page and no wait", async () => {
+  // The browser here is a shell script, which Windows doesn't run.
+  test.skipIf(WINDOWS)("to a sandboxed browser the link goes straight, with no page and no wait", async () => {
     const browser = fakeBrowser();
     const started = Date.now();
     let told = false;
@@ -386,7 +389,8 @@ describe("the renewal lock", () => {
 });
 
 describe("the private files of this machine", () => {
-  test("a config folder others can look into is closed again, and nothing is left on the way", async () => {
+  // Windows keeps no such modes: there the profile folder is the person's alone.
+  test.skipIf(WINDOWS)("a config folder others can look into is closed again, and nothing is left on the way", async () => {
     const home = scratch("fontego-safety-dir-");
     const env = { XDG_CONFIG_HOME: home, FONTEGO_CREDENTIAL_STORE: "file" };
     mkdirSync(join(home, "fontego"), { mode: 0o755 });

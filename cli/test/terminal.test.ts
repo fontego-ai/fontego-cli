@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { ChangeSetBody, CreateWorkspaceBody, FolderDescriptionBody, UpdateMeBody } from "@fontego/core";
 import { forJson, forPerson } from "../src/terminal.ts";
 import { onTerminal } from "./pty.ts";
-import { tempDir } from "./server.ts";
+import { tempDir, WINDOWS } from "./server.ts";
 
 const MAIN = join(import.meta.dir, "../src/main.ts");
 // Sets the clipboard (OSC 52), clears the screen, a one-byte CSI (C1) and a right-to-left override.
@@ -90,7 +90,8 @@ describe("colour on a terminal", () => {
   });
   const RED = "\x1b[31m";
 
-  test("a notice on stderr, such as signing in, isn't red: it isn't a failure", async () => {
+  // Windows' console (ConPTY) draws the screen again with escape sequences of its own around what fontego wrote.
+  test.skipIf(WINDOWS)("a notice on stderr, such as signing in, isn't red: it isn't a failure", async () => {
     const server = fake();
     try {
       const r = await onTerminal(["login", `http://127.0.0.1:${server.port}`], env(tempDir("fontego-colour-")), { until: /Waiting/ });
@@ -101,7 +102,8 @@ describe("colour on a terminal", () => {
     }
   });
 
-  test("a failure has its label red, and only that; never with NO_COLOR or a TERM that draws none", async () => {
+  // Windows' console (ConPTY) draws the screen again with escape sequences of its own around what fontego wrote.
+  test.skipIf(WINDOWS)("a failure has its label red, and only that; never with NO_COLOR or a TERM that draws none", async () => {
     const server = fake();
     try {
       const url = { FONTEGO_URL: `http://127.0.0.1:${server.port}`, FONTEGO_TOKEN: "t" };

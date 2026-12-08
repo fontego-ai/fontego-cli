@@ -2,7 +2,7 @@
 // its code. It runs from a fontego-app checkout next to this repo (../fontego-app), or from FONTEGO_APP_DIR.
 
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -28,8 +28,15 @@ export interface TestServer {
   call(token: string, method: string, path: string, body?: unknown): Promise<{ status: number; data: any; res: Response }>;
 }
 
+/** Tests that need what Windows doesn't have (POSIX modes, signals, shell scripts, pipes) skip it there, saying why. */
+export const WINDOWS = process.platform === "win32";
+
+/**
+ * A new temporary folder, by the name the system gives it, as fontego reads it back: macOS's /var is a link to
+ * /private/var, and on Windows the temporary folder may come with short names (C:\Users\RUNNER~1\...).
+ */
 export function tempDir(prefix = "fontego-test-"): string {
-  return mkdtempSync(join(tmpdir(), prefix));
+  return realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
 }
 
 function freePort(): number {

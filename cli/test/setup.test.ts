@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { agentName } from "../src/agents.ts";
 import { SKILL, SKILL_NAME } from "../src/commands/setup.ts";
 import { VERSION } from "../src/version.ts";
-import { tempDir } from "./server.ts";
+import { tempDir, WINDOWS } from "./server.ts";
 
 const MAIN = join(import.meta.dir, "../src/main.ts");
 
@@ -57,7 +57,8 @@ describe("fontego setup", () => {
   test("an agent found by its command on the PATH counts too", async () => {
     const home = tempDir("fontego-setup-");
     mkdirSync(join(home, "bin"));
-    writeFileSync(join(home, "bin", "opencode"), "#!/bin/sh\n", { mode: 0o755 });
+    // As each system finds a command: on Windows by its extension (PATHEXT)
+    writeFileSync(join(home, "bin", WINDOWS ? "opencode.cmd" : "opencode"), "#!/bin/sh\n", { mode: 0o755 });
     const r = JSON.parse((await fontego(home, ["setup", "--json"])).out);
     expect(r.results).toHaveLength(1);
     expect(r.results[0].agents).toEqual(["OpenCode"]);
