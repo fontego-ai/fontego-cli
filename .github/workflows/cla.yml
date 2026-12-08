@@ -6,6 +6,10 @@
 # request from a fork: so nothing of the pull request is checked out or run, only main's scripts/cla.ts, which reads
 # and writes through GitHub's API. Run by hand, it checks every open pull request (after a change to the agreement,
 # say, or if GitHub dropped an event).
+#
+# GitHub blocks pull_request_target in a public repository unless an Actions policy allows it (the run fails to
+# start). Each repository has one, under Settings › Actions › Policies, that allows pull_request_target, issue_comment
+# and workflow_dispatch for this file only, so every other workflow keeps GitHub's default.
 name: CLA
 
 on:
