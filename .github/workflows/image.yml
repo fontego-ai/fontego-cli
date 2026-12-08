@@ -5,7 +5,9 @@
 #   docker.io/fontego/fontego    the same image, for whoever looks for it on Docker Hub
 #
 # Tags: the version (0.1.0), and for a version without a pre-release part also its minor line (0.1) and latest.
-# For linux/amd64 and linux/arm64, with the build's provenance and an SBOM attached.
+# For linux/amd64 and linux/arm64, with the build's provenance and an SBOM attached. The tag comes from publishing the
+# release (release.yml), and each image must hold that release's executable for its platform, byte for byte: the one
+# the release workflow tried on that system. Bun builds the same bytes from the same source wherever it runs.
 #
 # Needs, in this repository's settings: the variable DOCKERHUB_USERNAME and the secret DOCKERHUB_TOKEN (a Docker Hub
 # access token that can read and write repositories). GHCR takes the workflow's own token. To build a release again,
@@ -33,7 +35,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
-      contents: read
+      contents: read # the release's SHA256SUMS
       packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,8 +51,39 @@ jobs:
           fi
           echo "VERSION=$version" >>"$GITHUB_ENV"
 
+      - name: The release's SHA256SUMS
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir "$RUNNER_TEMP"; then
+            echo "::error::No release v$VERSION to take the executables from: tags come from publishing a release made by release.yml."
+            exit 1
+          fi
+
       # No QEMU: the Dockerfile runs everything on the runner (Bun cross-compiles) and its last stage only copies.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build for every platform, into folders
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          outputs: type=local,dest=${{ runner.temp }}/rootfs
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Each holds the release's executable for its platform
+        run: |
+          for pair in amd64:linux-x64 arm64:linux-arm64; do
+            platform=${pair%%:*} file=fontego-${pair#*:}
+            want=$(awk -v f="$file" '$2 == f { print $1 }' "$RUNNER_TEMP/SHA256SUMS")
+            got=$(sha256sum "$RUNNER_TEMP/rootfs/linux_$platform/usr/local/bin/fontego" | cut -d' ' -f1)
+            if [ -z "$want" ] || [ "$got" != "$want" ]; then
+              echo "::error::The image for linux/$platform holds an executable ($got) that isn't the release's $file (${want:-not in its SHA256SUMS})."
+              exit 1
+            fi
+            echo "linux/$platform: $file, $got"
+          done
 
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0

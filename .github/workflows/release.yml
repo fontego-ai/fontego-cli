@@ -1,0 +1,117 @@
+# A release of fontego, made only of files that passed every check: Run workflow on main, with the version that main's
+# cli/package.json says.
+#
+#   checks    the whole CI (ci.yml) on that commit: the typecheck and the tests, and each executable tried on its own
+#             system (Linux x64 and arm64, macOS on Apple silicon and on Intel, Windows). Its build is the release's.
+#   release   GitHub attests where each executable comes from (gh attestation verify FILE --repo fontego-ai/fontego-cli)
+#             and the release vX.Y.Z is made as a draft, with those five executables, SHA256SUMS and install.sh.
+#
+# Then whoever releases (AGENTS.md, Releasing) writes the notes and publishes the draft. Publishing makes the tag: the
+# container image (image.yml) and the package managers (packages.yml) follow, and each checks it carries these same
+# files. npm gets them from this run's artifact `dist` (its npm/ folder). A draft, and not the release itself, because
+# what this workflow's token makes starts no other workflow.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version in main's cli/package.json (X.Y.Z)"
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: check
+        name: The version is main's, and has no release yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT: ${{ inputs.version }}
+        run: |
+          version=${INPUT#v}
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::A release is made from main, not $GITHUB_REF_NAME."
+            exit 1
+          fi
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'$INPUT' isn't a version (X.Y.Z)."
+            exit 1
+          fi
+          if [ "$(jq -r .version cli/package.json)" != "$version" ]; then
+            echo "::error::main's cli/package.json says $(jq -r .version cli/package.json), not $version: bump it first, by a pull request."
+            exit 1
+          fi
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::There is already a release v$version (or its draft). To make the draft again, delete it first."
+            exit 1
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+
+  checks:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  release:
+    needs: [version, checks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # the draft release
+      id-token: write # the attestation's signature (Sigstore)
+      attestations: write
+      artifact-metadata: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+      - name: The files each system tried
+        run: |
+          tar -xf dist.tar
+          cd dist/release
+          sha256sum --check --strict SHA256SUMS
+          ls -l
+          test "$(./fontego-linux-x64 version)" = "$VERSION"
+
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/release/SHA256SUMS
+
+      - name: The release, as a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          prerelease=()
+          [[ "$VERSION" == *-* ]] && prerelease=(--prerelease)
+          {
+            echo "<!-- What changed in fontego $VERSION goes here, before publishing. -->"
+            echo
+            echo "Every executable here passed its tests on its own system before this release was made: Linux x64 and arm64, macOS on Apple silicon and on Intel, and Windows x64 ([the run]($RUN)). To check that a file is the one built there: \`gh attestation verify FILE --repo $GITHUB_REPOSITORY\`."
+          } >"$RUNNER_TEMP/notes.md"
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+            --title "fontego $VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${prerelease[@]}" dist/release/*
+          {
+            echo "### fontego $VERSION: a draft release"
+            echo
+            echo "Write the notes and publish it: \`gh release edit v$VERSION --repo $GITHUB_REPOSITORY --draft=false\`."
+            echo "npm: the packages are in this run's artifact \`dist\` (\`gh run download $GITHUB_RUN_ID --repo $GITHUB_REPOSITORY --name dist\`, then \`tar -xf dist.tar\` and \`npm publish --access public\` from each folder of \`dist/npm\`, \`fontego\` last)."
+          } >>"$GITHUB_STEP_SUMMARY"

@@ -253,7 +253,8 @@ and scripts explore workspaces and keep a local folder in sync. The server and t
 | `scripts/build.ts`, `scripts/targets.ts`, `scripts/macho.ts`, `scripts/npm-launcher.cjs`, `scripts/npm-readme.md`, `install.sh` | The release: executables (`targets.ts`: the systems and their file names; `macho.ts`: the signature of the macOS ones), npm packages and the install script (see above) |
 | `scripts/packages.ts`, `.github/workflows/packages.yml` | What Homebrew, Scoop and winget install for a release, and the workflow that tries it and publishes it (see How to work) |
 | `Dockerfile`, `.github/workflows/image.yml` | The command's container image and the workflow that publishes it (see How to work) |
-| `.github/workflows/ci.yml` | Every pull request and push to `main`: the typecheck and `bun test`, with fontego-app's `main` next to the repo for the server the tests start. No secrets, so forks run it too |
+| `.github/workflows/ci.yml` | Every pull request and push to `main`: the typecheck and `bun test` on Linux, with fontego-app's `main` next to the repo for the server the tests start; the release's files built once (`build`), and each executable tried on its own system (`system`: Linux x64 and arm64, macOS on Apple silicon and Intel, Windows), with `build.test.ts`, `macho.test.ts` and then the other tests; `systems`, which `main` requires, fails unless every system passed. No secrets, so forks run it too |
+| `.github/workflows/release.yml` | A release, by hand (Run workflow, with the version): the whole CI on main's commit, then a draft release with the files it tried and their attestation (see Releasing) |
 | `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `.github/ISSUE_TEMPLATE/`, `.github/pull_request_template.md` | What GitHub shows: how to contribute and accept the CLA, how to report a flaw privately and which versions get fixes, the Contributor Covenant 3.0, and the forms for issues and pull requests |
 | `cli/src/client.ts` | HTTP client for `/v1`: a token per request, only to the instance's origin under its `/v1/` and following no redirect, and one more try after renewing on a 401. Event streams (`events` for watch, `personEvents` for `fontego events`): the server says how often it beats in `ready`, and a line silent for two and a half beats is taken as dead, so the caller connects again |
 | `cli/src/commands/live.ts` | `fontego events`: the person's stream (commits, who is in each workspace, changes in their list, and what to read again: their preferences, the accounts people see), one line per event or one JSON object per line, connecting again by itself. `who` and `here` come from the server |
@@ -274,19 +275,30 @@ bun run build            # dist/release (executables, SHA256SUMS, install.sh) an
 bun run build --only linux-x64 --out /tmp/fontego-dist
 ```
 
-- **Releasing** isn't automated yet. A release is: bump `cli/package.json` and get it into `main` in the organization,
-  by a pull request from a branch `release/X.Y.Z` there, its commits grouped by subject and merged with a merge commit;
-  from that `main`, `bun run build --out` a temporary folder; `gh release create vX.Y.Z --target main` with every file
-  of its `release/` (the five executables, `SHA256SUMS` and `install.sh`), which also makes the tag that publishes the
-  container image (below); then `npm publish --access public` from each folder of its `npm/`, the five `@fontego/cli-*`
-  first and `fontego` last, so it never names a package that isn't there yet (each publish takes the maintainer's
-  two-factor approval, which waits about five minutes; a new version is staged for a few minutes before `npm view` shows
-  it, and publishing it again then fails with 409). 0.1.0 went out so on 2026-11-22; `fontego@0.0.0`, which only held
-  the name, is deprecated. Publishing the release also runs `.github/workflows/packages.yml` (below).
-  `https://fontego.ai/install.sh` redirects to the latest release's `install.sh`. macOS: Bun signs the arm64 executable
-  ad hoc, as an arm64 Mac requires; the x64 one would keep the Bun runtime's own signature, which no longer matches the
-  file (a Mac kills such a program), so the build takes it out (`scripts/macho.ts`): an Intel Mac or Rosetta runs it
-  unsigned. Neither is notarized, which takes a Mac and Apple's tools.
+- **Releasing** (`.github/workflows/release.yml`): bump `cli/package.json` and get it into `main` in the organization,
+  by a pull request from a branch `release/X.Y.Z` there, its commits grouped by subject and merged with a merge commit.
+  Then run the workflow Release on `main` with that version (`gh workflow run release.yml --repo
+  fontego-ai/fontego-cli -f version=X.Y.Z`). It checks the version is `main`'s and has no release yet, runs the whole
+  CI on that commit (the release's files are its `build`, and every system must pass with them), attests where each
+  file comes from (`gh attestation verify FILE --repo fontego-ai/fontego-cli`), and makes the release vX.Y.Z as a
+  **draft**, with the five executables, `SHA256SUMS` and `install.sh`. Write its notes (the draft says where) and
+  publish it: `gh release edit vX.Y.Z --repo fontego-ai/fontego-cli --notes-file NOTES --draft=false`. Publishing
+  makes the tag, which publishes the container image (below; it checks its executables are the release's, byte for
+  byte), and runs `packages.yml` (below). A draft, because what the workflow's own token makes starts no other
+  workflow. Then npm, from the same run's files: `gh run download RUN --repo fontego-ai/fontego-cli --name dist`,
+  `tar -xf dist.tar`, and `npm publish --access public` from each folder of its `dist/npm/`, the five
+  `@fontego/cli-*` first and `fontego` last, so it never names a package that isn't there yet (each publish takes the
+  maintainer's two-factor approval, which waits about five minutes; a new version is staged for a few minutes before
+  `npm view` shows it, and publishing it again then fails with 409). The artifact is kept 14 days. 0.1.0 to 0.3.0
+  went out by hand, from a local build; `fontego@0.0.0`, which only held the name, is deprecated.
+  `https://fontego.ai/install.sh` redirects to the latest release's `install.sh`. macOS: Bun signs the arm64
+  executable ad hoc, as an arm64 Mac requires, but writes the hash of the last page of the code wrong (Bun 1.3.14: it
+  hashes it as a whole page), so `codesign --verify` and Gatekeeper call the signature invalid; the build writes those
+  hashes again (`rehashPages` in `scripts/macho.ts`), which an ad hoc signature allows, and checks them all
+  (`badPages`). The x64 one would keep the Bun runtime's own signature, which no longer matches the file (a Mac kills
+  such a program), so the build takes it out: an Intel Mac or Rosetta runs it unsigned. Neither is notarized, which
+  takes Apple's tools and a paid Apple developer account; `install.sh` downloads with curl, which doesn't mark the file
+  as downloaded (quarantine), so Gatekeeper doesn't look at it.
 - **The container image** (`Dockerfile`): the same executable as a release (`scripts/build.ts`), on Debian slim with
   a shell for CI systems, as the user `fontego` (1000) in `/work`, with `FONTEGO_CREDENTIAL_STORE=file`. Bun
   cross-compiles and the last stage only copies files, so building it for another architecture needs no emulation.
@@ -314,8 +326,19 @@ bun run build --only linux-x64 --out /tmp/fontego-dist
   `aquaproj/aqua-registry`).
 
 - `cli/test/build.test.ts` builds this system's executable and uses it as a person would: on its own, through the
-  npm launcher, and installed by `install.sh` from a local server laid out like GitHub releases.
-- `cli/test/macho.test.ts` builds the two macOS executables and checks their signatures (arm64 ad hoc, x64 none).
+  npm launcher, installed by `install.sh` from a local server laid out like GitHub releases, and against a real
+  server: signed in with a token, a clone synced both ways, `status`, `watch` sending a change it sees on disk and
+  bringing one from the server, signed out. With `FONTEGO_DIST` (a `bun run build --out` folder) it uses those files
+  instead of building, as CI does on each system; with `FONTEGO_TEST_KEYCHAIN=1` the sign-in goes to the system's
+  keychain, as a person's does (CI only: never on a person's machine).
+- `cli/test/macho.test.ts` builds the two macOS executables and checks their signatures (arm64 ad hoc with every page
+  hash right, x64 none), and on a Mac, macOS's own `codesign --verify` and Rosetta running the x64 one.
+- **Every test runs on every system** (the `system` jobs of CI), so one that needs what a system lacks says so: on
+  Windows, POSIX modes, signals, shell scripts as stand-in programs, pipes in a folder, chmod closing a folder
+  (`WINDOWS` in `cli/test/server.ts`, with the reason next to each `skipIf`); `script(1)` as Linux has it. A test
+  that waits for `fontego watch` to see a change gives it time: on macOS with Bun 1.3 a change may wait for the
+  round a moment after (`lossyEvents` in `folder-watch.ts`). `tempDir` gives the name the system reads back
+  (`/private/var` on macOS, no short names on Windows).
 - `cli/test/packages.test.ts` checks what `scripts/packages.ts` writes: each executable with its own hash, where each
   package manager looks for it; the workflow above tries them with the package managers themselves.
 - `cli/test/safety.test.ts` checks, inside the test process, what keeps credentials where they belong: addresses,
