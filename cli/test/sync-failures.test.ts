@@ -394,7 +394,7 @@ describe("the state of a copy", () => {
 });
 
 describe("finding the synced folder from inside it", () => {
-  const me = process.getuid!();
+  const me = process.getuid?.(); // none on Windows, where findRoot compares no owners
 
   test("the first .fontego of this user's on the way up", async () => {
     const root = tempDir("fontego-root-");
@@ -405,17 +405,18 @@ describe("finding the synced folder from inside it", () => {
     expect(findRoot(root, { uid: me })).toBe(root);
   });
 
-  test("a state someone else could have put there is never taken", async () => {
+  // Windows files have no owner to compare: there only the top of a disk is never taken (findRoot).
+  test.skipIf(WINDOWS)("a state someone else could have put there is never taken", async () => {
     // Played with another uid: to it, every file here is someone else's, as /tmp/.fontego would be to a victim.
     const root = tempDir("fontego-root-");
     dirs.push(root);
     await saveState(root, newState("https://elsewhere.example", "ws", "Mallory"));
     mkdirSync(join(root, "a"), { recursive: true });
     const notes: string[] = [];
-    expect(findRoot(root, { uid: me + 1, notes })).toBeNull();
+    expect(findRoot(root, { uid: me! + 1, notes })).toBeNull();
     expect(notes).toEqual([`${join(root, ".fontego/state.json")} isn't yours (or isn't a plain file in a folder of yours), so it was left alone`]);
     // Nor does the walk go up into a folder that isn't this user's.
-    expect(findRoot(join(root, "a"), { uid: me + 1 })).toBeNull();
+    expect(findRoot(join(root, "a"), { uid: me! + 1 })).toBeNull();
   });
 
   test("a .fontego that is a symlink to another copy's isn't taken either", async () => {
