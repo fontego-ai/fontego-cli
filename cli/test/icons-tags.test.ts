@@ -90,3 +90,34 @@ describe("tags", () => {
     expect((await fontego("workspaces")).out.split("\n")[0]).toMatch(/^WORKSPACE\s+ROLE\s+CATEGORY\s+NAME$/);
   });
 });
+
+describe("a tag in every workspace at once (server admins)", () => {
+  const asAdmin = (...args: string[]) => {
+    const proc = Bun.spawn(["bun", MAIN, ...args], {
+      stdin: "ignore",
+      env: { ...process.env, XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home, FONTEGO_URL: s.url, FONTEGO_TOKEN: s.adminToken, FONTEGO_INSTANCE: "", FONTEGO_CREDENTIAL_STORE: "file", FONTEGO_BROWSER: "none" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    return Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]).then(([out, err, code]) => ({ out, err, code }));
+  };
+
+  test("admin tags lists every one, archived workspaces too; rename and remove change them all and say where", async () => {
+    await s.call(s.adminToken, "PATCH", "/v1/workspaces/bakery", { tags: ["clients", "q4"] });
+    await s.call(s.adminToken, "PATCH", "/v1/workspaces/legal", { tags: ["q4", "clients"] });
+    expect((await asAdmin("admin", "tags")).out).toBe(
+      ["TAG          WORKSPACES  ARCHIVED", "clients      2           0", "q4           2           0", "secret-deal  1           0", ""].join("\n"),
+    );
+    expect((await asAdmin("admin", "tags", "rename", "Q4", "Next Quarter")).out.trim()).toBe("Tag q4 renamed to next-quarter in: bakery, legal");
+    expect((await asAdmin("admin", "tags", "rename", "secret-deal", "clients")).out.trim()).toBe("Tag secret-deal renamed to clients in: hidden");
+    expect((await fontego("info", "legal")).out).toContain("tags: next-quarter, clients");
+    expect((await asAdmin("admin", "tags", "remove", "clients")).out.trim()).toBe("Tag clients taken away from: bakery, hidden, legal");
+    expect((await asAdmin("admin", "tags", "remove", "clients")).out.trim()).toBe("Tag clients taken away from: -");
+    const json = JSON.parse((await asAdmin("admin", "tags", "--json")).out);
+    expect(json.tags).toEqual([{ name: "next-quarter", workspaces: 2, archived: 0 }]);
+    // Not a server admin: told so, and nothing changes
+    const refused = await fontego("admin", "tags", "remove", "next-quarter");
+    expect(refused.code).not.toBe(0);
+    expect((await fontego("info", "legal")).out).toContain("tags: next-quarter");
+  });
+});

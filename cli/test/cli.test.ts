@@ -614,6 +614,17 @@ describe("commands the server declares", () => {
 
     const log = (await fontego(["log", "notes", "--files"])).out;
     expect(log).toMatch(/From the agent\n  A agent\.md/);
+    // log pages as activity does: the last line says how to go on, and the next page starts where this one ended
+    const newest = (await fontego(["log", "notes", "--limit", "1"])).out;
+    const older = /^Older commits: the same command with --cursor (\S+)$/m.exec(newest)?.[1];
+    expect(older).toBeTruthy();
+    const both = JSON.parse((await fontego(["log", "notes", "--limit", "2", "--json"])).out).commits;
+    const next = JSON.parse((await fontego(["log", "notes", "--limit", "1", "--cursor", older!, "--json"])).out);
+    expect(next.commits[0].commit).toBe(both[1].commit);
+    expect((await fontego(["log", "notes", "--limit", "500"])).out).not.toContain("--cursor");
+    const wrong = await fontego(["log", "notes", "travel", "--cursor", older!]);
+    expect(wrong.code).not.toBe(0);
+    expect(wrong.err).toContain("That cursor is for the history of the whole workspace, not of travel.");
     const ls = (await fontego(["ls", "notes", "--last"])).out.split("\n");
     expect(ls[0]).toMatch(/^PATH\s+SIZE\s+LAST CHANGE\s+BY\s+MESSAGE$/);
     expect(ls.find((l) => l.startsWith("agent.md"))).toMatch(/Ana\s+From the agent$/);
@@ -1325,6 +1336,11 @@ describe("live: who is around, and what happens as it happens", () => {
       await s.call(ana.token, "DELETE", "/v1/me/preferences/filesView");
       await until(t, (l) => l.endsWith("an account changed (someone new, a name, an email, a photo...): fontego people"));
       await until(j, (l) => l.startsWith('{"type":"people"'));
+      // The line of a top folder, set and taken away
+      expect((await s.call(s.adminToken, "PUT", "/v1/workspaces/notes/folders/travel", { description: "Trips" })).status).toBe(200);
+      expect((await s.call(s.adminToken, "DELETE", "/v1/workspaces/notes/folders/travel")).status).toBe(200);
+      await until(t, (l) => l.endsWith("notes  what goes in its top folders changed: fontego workspace folders notes"));
+      await until(j, (l) => l === '{"type":"folders","workspace":"notes"}');
       text.kill("SIGINT");
       json.kill("SIGINT");
       expect(await text.exited).toBe(0);
