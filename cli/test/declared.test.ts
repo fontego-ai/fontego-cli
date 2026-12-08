@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { CommandOutput, CommandSpec } from "@fontego/core";
+import { renderTemplate, type CommandOutput, type CommandSpec } from "@fontego/core";
 import { parseCommand, usageLine, UsageError } from "../src/args.ts";
 import type { Client } from "../src/client.ts";
 import { buildRequest, checkCommand, commandsCachePath, readCommands, readFileFlags, renderOutput, runCommand } from "../src/declared.ts";
@@ -40,6 +40,11 @@ describe("printing what a declared command answers", () => {
     const data = { commits: [{ ...commits.commits[0]!, agent: "codex", files: [], total: 0 }], next: null };
     expect(renderOutput(table, data, {})).toBe(["COMMIT      WHO  AGENT", "aaaaaaaaaa  Ana  codex"].join("\n"));
     expect(renderOutput({ ...table, details: undefined }, { commits: [], next: null }, {})).toBe("(none)");
+  });
+
+  test("sizes as people read them, up to the gigabytes of a repository on a server", () => {
+    const sizes = [512, 1536, 5 * 1024 ** 2, 5.6 * 1024 ** 3].map((n) => renderTemplate("{n|bytes}", { n }));
+    expect(sizes).toEqual(["512 B", "1.5 KB", "5.0 MB", "5.6 GB"]);
   });
 
   test("lines get their details too", () => {

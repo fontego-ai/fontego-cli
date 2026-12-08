@@ -7,7 +7,7 @@
 //     short               the first 10 characters (commit ids)
 //     date, datetime      2026-11-16, 2026-11-16 21:04: in the time zone of whoever prints it (dates.ts)
 //     firstLine           the first line
-//     bytes               1234 → 1.2 KB
+//     bytes               1234 → 1.2 KB, up to GB
 //     dash                "-" when empty
 //     if:TEXT             TEXT when the value is set and not false, otherwise nothing
 //     or:PATH             the value at PATH when this one is empty
@@ -41,12 +41,15 @@ function text(v: unknown): string {
   return JSON.stringify(v);
 }
 
-function bytes(v: unknown): string {
-  if (typeof v !== "number") return "";
+/** A size as people read it: 1234 → 1.2 KB, in steps of 1024, up to GB (a repository on a server's disk). */
+export function formatBytes(v: number): string {
   if (v < 1024) return `${v} B`;
-  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`;
-  return `${(v / 1024 / 1024).toFixed(1)} MB`;
+  if (v < 1024 ** 2) return `${(v / 1024).toFixed(1)} KB`;
+  if (v < 1024 ** 3) return `${(v / 1024 ** 2).toFixed(1)} MB`;
+  return `${(v / 1024 ** 3).toFixed(1)} GB`;
 }
+
+const bytes = (v: unknown): string => (typeof v === "number" ? formatBytes(v) : "");
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;

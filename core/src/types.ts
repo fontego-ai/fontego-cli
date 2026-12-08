@@ -419,6 +419,56 @@ export interface AdminWorkspace extends WorkspaceInfo {
   members: number;
 }
 
+/**
+ * How a repository is packed: "loose", the objects writes left one file each go into a pack; "full", the whole
+ * repository again into one pack (and what nothing reaches into another).
+ */
+export type PackMode = "loose" | "full";
+
+/** One pack of a workspace's repository by the server, and how it went. */
+export interface PackAttempt {
+  at: string;
+  mode: PackMode;
+  /** packed; busy: another process was packing it; no_room: not enough free disk for the new packs; failed */
+  status: "packed" | "busy" | "no_room" | "failed";
+  seconds: number;
+  /** What it did, or why it couldn't */
+  detail: string;
+}
+
+/** What a workspace's repository takes on the server's disk, and how its packing goes (GET /admin/storage). */
+export interface WorkspaceStorage {
+  slug: string;
+  name: string;
+  archived: boolean;
+  /** Bytes on disk, loose and packed */
+  bytes: number;
+  /** Objects writes left one file each, until the server packs them */
+  looseObjects: number;
+  looseBytes: number;
+  packs: number;
+  packedBytes: number;
+  /** What the server does on its next look at it: pack what is loose, pack it whole again, or nothing */
+  needs: PackMode | null;
+  /** Waiting its turn to be packed, being packed now, or neither */
+  state: "queued" | "packing" | null;
+  /** Its last pack since the server started */
+  last: PackAttempt | null;
+}
+
+export interface StorageReport {
+  workspaces: WorkspaceStorage[];
+  total: { workspaces: number; bytes: number; looseObjects: number; looseBytes: number };
+  /** Free bytes on the disk that holds them; null where that can't be read */
+  free: number | null;
+}
+
+/** The workspaces whose repositories wait their turn to be packed, one at a time (POST /admin/storage/repack). */
+export interface RepackQueued {
+  queued: string[];
+  full: boolean;
+}
+
 export type LinkPurpose = "setup" | "invite" | "reset";
 
 /** What a one-time link is for, so the page that opens it can say so. */
