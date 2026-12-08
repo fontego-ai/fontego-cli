@@ -1,10 +1,11 @@
 // The macOS executables of a release: arm64 signed ad hoc by Bun, x64 without the runtime's signature, which no longer
-// matches it (scripts/macho.ts). Built from this machine, whatever it is: Bun cross-compiles.
+// matches it (scripts/macho.ts). Built from this machine, whatever it is: Bun cross-compiles. With FONTEGO_DIST (see
+// build.test.ts), the ones of that build. On a Mac, macOS itself checks the one for it.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { codeSignature, stripSignature } from "../../scripts/macho.ts";
+import { badPages, codeSignature, rehashPages, stripSignature } from "../../scripts/macho.ts";
 import { tempDir } from "./server.ts";
 
 const ROOT = resolve(import.meta.dir, "../..");
@@ -76,24 +77,121 @@ describe("stripSignature", () => {
   });
 });
 
+/**
+ * A Mach-O signed ad hoc the way Bun 1.3.14 does it: 10000 bytes of code in pages of 4 KB, hashed with SHA-256, the
+ * last page (which ends at 10000, partway through it) hashed as a whole page with the signature taken as zeros.
+ */
+function bunSigned(): Buffer {
+  const codeLimit = 10_000;
+  const slots = 3;
+  const ident = Buffer.from("a.out\0");
+  const cdHeader = 52; // a CodeDirectory of version 0x20100: up to its scatter offset
+  const cdLength = cdHeader + ident.length + slots * 32;
+  const sigLength = 20 + cdLength;
+  const b = Buffer.alloc(codeLimit + sigLength);
+  b.writeUInt32LE(0xfeedfacf, 0);
+  b.writeUInt32LE(1, 16);
+  b.writeUInt32LE(16, 20);
+  b.writeUInt32LE(0x1d, 32); // LC_CODE_SIGNATURE
+  b.writeUInt32LE(16, 36);
+  b.writeUInt32LE(codeLimit, 40);
+  b.writeUInt32LE(sigLength, 44);
+  for (let i = 48; i < codeLimit; i++) b[i] = (i * 7) % 251;
+  const sig = codeLimit;
+  b.writeUInt32BE(0xfade0cc0, sig);
+  b.writeUInt32BE(sigLength, sig + 4);
+  b.writeUInt32BE(1, sig + 8);
+  b.writeUInt32BE(0, sig + 12);
+  b.writeUInt32BE(20, sig + 16);
+  const cd = sig + 20;
+  b.writeUInt32BE(0xfade0c02, cd);
+  b.writeUInt32BE(cdLength, cd + 4);
+  b.writeUInt32BE(0x20100, cd + 8);
+  b.writeUInt32BE(0x20002, cd + 12); // linker-signed, ad hoc
+  b.writeUInt32BE(cdHeader + ident.length, cd + 16); // the hashes
+  b.writeUInt32BE(cdHeader, cd + 20); // the identifier
+  b.writeUInt32BE(0, cd + 24);
+  b.writeUInt32BE(slots, cd + 28);
+  b.writeUInt32BE(codeLimit, cd + 32);
+  b[cd + 36] = 32;
+  b[cd + 37] = 2; // SHA-256
+  b[cd + 39] = 12; // pages of 4 KB
+  ident.copy(b, cd + cdHeader);
+  const sha = (x: Buffer) => new Bun.CryptoHasher("sha256").update(x).digest();
+  for (let p = 0; p < slots; p++) {
+    const page = Buffer.alloc(4096);
+    b.copy(page, 0, p * 4096, Math.min((p + 1) * 4096, codeLimit));
+    sha(page).copy(b, cd + cdHeader + ident.length + p * 32);
+  }
+  return b;
+}
+
+describe("rehashPages", () => {
+  test("writes again the hash of the last page as macOS computes it, up to the end of the code, and nothing else", () => {
+    const b = bunSigned();
+    expect(badPages(b)).toEqual([2]);
+    const fixed = rehashPages(b);
+    expect(badPages(fixed)).toEqual([]);
+    expect([...fixed].filter((x, i) => x !== b[i]).length).toBeLessThanOrEqual(32);
+    expect(codeSignature(fixed)).toEqual(codeSignature(b));
+    expect(rehashPages(fixed).equals(fixed)).toBe(true);
+  });
+
+  test("refuses a signature made with a certificate, which writing its hashes again would break", () => {
+    const b = bunSigned();
+    b.writeUInt32BE(0x20000, 10_000 + 20 + 12); // not ad hoc any more
+    expect(() => rehashPages(b)).toThrow("isn't ad hoc");
+  });
+});
+
 describe("the macOS executables of a release", () => {
+  const DIST = process.env.FONTEGO_DIST;
   let out: string;
   beforeAll(() => {
+    if (DIST) return void (out = resolve(DIST));
     out = tempDir("fontego-build-macos-");
     const r = Bun.spawnSync([process.execPath, join(ROOT, "scripts/build.ts"), "--only", "darwin-x64,darwin-arm64", "--out", out], { stderr: "pipe" });
     if (r.exitCode !== 0) throw new Error(r.stderr.toString());
   }, 120_000);
-  afterAll(() => rmSync(out, { recursive: true, force: true }));
+  afterAll(() => {
+    if (!DIST) rmSync(out, { recursive: true, force: true });
+  });
 
   test("arm64 is signed ad hoc, x64 isn't signed, and npm has the same files as the release", () => {
     for (const [id, signed] of [["darwin-arm64", true], ["darwin-x64", false]] as const) {
       const bin = readFileSync(join(out, "release", `fontego-${id}`));
       const sig = codeSignature(bin);
-      if (signed) expect(sig?.adhoc).toBe(true);
-      else expect(sig).toBeNull();
+      if (signed) {
+        expect(sig?.adhoc).toBe(true);
+        expect(badPages(bin)).toEqual([]); // what macOS checks: codesign --verify, below
+      } else expect(sig).toBeNull();
       expect(readFileSync(join(out, "npm", `cli-${id}`, "bin", "fontego")).equals(bin)).toBe(true);
       const hash = new Bun.CryptoHasher("sha256").update(bin).digest("hex");
       expect(readFileSync(join(out, "release", "SHA256SUMS"), "utf8")).toContain(`${hash}  fontego-${id}\n`);
     }
+  });
+
+  test.if(process.platform === "darwin")("on a Mac, the one for it passes macOS's own check of its signature, and runs", () => {
+    const bin = join(out, "release", `fontego-darwin-${process.arch}`);
+    const said = Bun.spawnSync(["codesign", "--display", "--verbose=2", bin], { stderr: "pipe" });
+    if (process.arch === "arm64") {
+      expect(said.stderr.toString()).toContain("Signature=adhoc");
+      const verify = Bun.spawnSync(["codesign", "--verify", "--strict", "--verbose=2", bin], { stderr: "pipe" });
+      expect([verify.exitCode, verify.stderr.toString()]).toEqual([0, expect.stringContaining("valid on disk")]);
+    } else {
+      expect(said.stderr.toString()).toContain("code object is not signed at all");
+    }
+    const version = Bun.spawnSync([bin, "version"], { stdout: "pipe", stderr: "pipe" });
+    expect([version.exitCode, version.stderr.toString()]).toEqual([0, ""]);
+  });
+
+  // npm under an x64 Node on Apple silicon installs the x64 executable, which Rosetta runs, unsigned. There Bun's
+  // runtime warns at every command that the CPU lacks AVX: Bun 1.3.14 has no other runtime for macOS on x64 (its
+  // "baseline" is the same file), so that warning is all it may say on stderr.
+  const rosetta = process.platform === "darwin" && process.arch === "arm64" && Bun.spawnSync(["arch", "-x86_64", "/usr/bin/true"]).exitCode === 0;
+  test.if(rosetta)("on Apple silicon, Rosetta runs the x64 one", () => {
+    const version = Bun.spawnSync(["arch", "-x86_64", join(out, "release", "fontego-darwin-x64"), "version"], { stdout: "pipe", stderr: "pipe" });
+    const stderr = version.stderr.toString().replace(/^warn: CPU lacks AVX support, strange crashes may occur\. Reinstall Bun or use \*-baseline build:\n\s+https:\S+\n/, "");
+    expect([version.exitCode, stderr, version.stdout.toString().trim()]).toEqual([0, "", expect.stringMatching(/^\d+\.\d+\.\d+/)]);
   });
 });
