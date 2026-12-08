@@ -671,6 +671,24 @@ export interface TagsResponse {
 }
 
 /**
+ * Every tag of this Fontego (GET /admin/tags, server admins), by name: how many workspaces have it, archived ones
+ * included, and how many of those are archived.
+ */
+export interface AdminTagsResponse {
+  tags: Array<{ name: string; workspaces: number; archived: number }>;
+}
+
+/** A tag renamed or removed in every workspace that had it (PATCH and DELETE /admin/tags/{tag}). */
+export interface TagChange {
+  /** The tag, as it is kept */
+  tag: string;
+  /** Its new name; null when it was removed */
+  to: string | null;
+  /** The workspaces that changed (the ones that had it, archived ones too), by id */
+  workspaces: string[];
+}
+
+/**
  * The categories of a Fontego (GET /categories). With `fixed`, its admins chose the list, and a workspace's category is
  * one of these or none; otherwise a category is any text, and these are the ones in use.
  */
@@ -832,9 +850,14 @@ export interface ChangeBy {
     | null;
 }
 
-/** GET /history: commits, newest first. */
+/** GET /history: commits, newest first, a page at a time. */
 export interface HistoryResponse {
   commits: Commit[];
+  /**
+   * Ask with cursor=next for the older ones; null when there are none. It names a place in the history the first page
+   * read (that revision, that path), so commits made since never move it.
+   */
+  next: string | null;
 }
 
 /** GET /activity: changes of every workspace someone can read, newest first, a page at a time. */
@@ -1003,6 +1026,15 @@ export interface WorkspacesEvent {
 }
 
 /**
+ * The lines that say what goes in a workspace's top-level folders changed (one set, or taken away): read GET
+ * /workspaces/{ws}/folders again if you show them. To whoever reads the workspace.
+ */
+export interface FoldersEvent {
+  type: "folders";
+  workspace: string;
+}
+
+/**
  * Your own preferences changed (in another tab or browser, or with the CLI: a pin, grid or tree): read them again
  * (GET /me/preferences). Only to your sessions, which are what reads them; it says nothing else.
  */
@@ -1020,7 +1052,7 @@ export interface PeopleEvent {
 }
 
 /** What GET /events sends after ready */
-export type LiveEvent = CommitEvent | PresenceEvent | WorkspacesEvent | PreferencesEvent | PeopleEvent | ConversationEvent;
+export type LiveEvent = CommitEvent | PresenceEvent | WorkspacesEvent | FoldersEvent | PreferencesEvent | PeopleEvent | ConversationEvent;
 
 /**
  * The last event of a stream the server closes on purpose: this person opened more streams than they may keep, and
