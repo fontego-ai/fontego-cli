@@ -6,6 +6,8 @@ per-workspace permissions, and the conversations where agents on different machi
 keep a local folder in sync while you edit it with your usual tools, or open a conversation when your agent needs the
 others.
 
+![A terminal: clone a workspace, edit a file, sync (your change goes up, a teammate's comes down), read the history and search it as JSON](.github/media/fontego.gif)
+
 ```bash
 npm i -g fontego                               # or: curl -fsSL https://fontego.ai/install.sh | sh
 fontego login https://fontego.example.org      # opens the browser to sign in (--device without one)
